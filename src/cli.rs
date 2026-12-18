@@ -294,8 +294,26 @@ impl Console {
         println!("{}", self.fmt_ok(msg));
     }
 
+    pub fn ok_err(&self, msg: &str) {
+        match (self.stderr_color, self.light_bg) {
+            (ColorLevel::Truecolor, false) => eprintln!("\x1b[38;2;61;220;151m[ok]\x1b[0m {msg}"),
+            (ColorLevel::Truecolor, true) => eprintln!("\x1b[38;2;18;114;71m[ok]\x1b[0m {msg}"),
+            (ColorLevel::Ansi16, _) => eprintln!("\x1b[32m[ok]\x1b[0m {msg}"),
+            (ColorLevel::None, _) => eprintln!("[ok] {msg}"),
+        }
+    }
+
     pub fn info(&self, msg: &str) {
         println!("{}", self.fmt_info(msg));
+    }
+
+    pub fn info_err(&self, msg: &str) {
+        match (self.stderr_color, self.light_bg) {
+            (ColorLevel::Truecolor, false) => eprintln!("\x1b[38;2;116;184;232m[i]\x1b[0m  {msg}"),
+            (ColorLevel::Truecolor, true) => eprintln!("\x1b[38;2;22;70;105m[i]\x1b[0m  {msg}"),
+            (ColorLevel::Ansi16, _) => eprintln!("\x1b[36m[i]\x1b[0m  {msg}"),
+            (ColorLevel::None, _) => eprintln!("[i]  {msg}"),
+        }
     }
 
     pub fn empty(&self, msg: &str) {

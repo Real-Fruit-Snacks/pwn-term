@@ -1616,6 +1616,13 @@ fn ui_responsive_tabs_inverse_contrast_secret_masking_and_day_cli() {
     } else {
         panic!("expected InsertPlaybookCommand");
     }
+    // Toggling secrets off and rebuilding clears cached plaintext titles & previews on the playbook list.
+    rev_pal.reveal_secrets = false;
+    rev_pal.rebuild(&revealed_snap, None, false, true, 4444);
+    for row in &rev_pal.items {
+        assert!(!row.title.contains("AutofillSecret99"), "stale revealed title: {}", row.title);
+        assert!(!row.preview.contains("AutofillSecret99"), "stale revealed preview: {}", row.preview);
+    }
 
     // 4. Inverse-video cell must NOT receive incompatible semantic highlight fg/bg colors.
     let dawn = Palette::cyclorama_dawn();
@@ -1871,4 +1878,66 @@ fn ui_responsive_tabs_inverse_contrast_secret_masking_and_day_cli() {
         dawn.chrome_surface.to_u32(),
         "search bar must sit below the pane header strip"
     );
+
+    // 7. Triple-split 480px minimum-width window: search overlay stays strictly contained inside
+    // the focused narrow pane and never bleeds into sibling panes.
+    let mut tri_panes = HashMap::new();
+    for pid in [20u64, 21, 22] {
+        tri_panes.insert(
+            pid,
+            Pane::new_headless(
+                pid,
+                SessionBackend::Local { shell: None, cwd: None },
+                None,
+                20,
+                10,
+                b"hit 10.10.10.161\r\n",
+            ),
+        );
+    }
+    let mut tri_tab = Tab::new(1, 20);
+    tri_tab.root.split_pane(20, SplitDir::Horizontal, 21);
+    tri_tab.root.split_pane(21, SplitDir::Horizontal, 22);
+    tri_tab.focused = 21; // middle pane (~118px wide at 480px!)
+    let mut tbuf = vec![0u32; 480 * 320];
+    let thit = render_frame(
+        &mut tbuf,
+        480,
+        320,
+        &dawn,
+        &mut fonts,
+        metrics,
+        &[tri_tab],
+        0,
+        &tri_panes,
+        &BrokerSnapshot::default(),
+        &mut hl,
+        &CommandPalette::default(),
+        &search,
+        None,
+        true,
+        8,
+        1.0,
+    );
+    let mid_info = thit.panes.iter().find(|p| p.pane_id == 21).unwrap();
+    for sib in thit.panes.iter().filter(|p| p.pane_id != 21) {
+        let mut bleed = 0usize;
+        for y in sib.grid_rect.y..(sib.grid_rect.y + sib.grid_rect.h) {
+            for x in sib.grid_rect.x..(sib.grid_rect.x + sib.grid_rect.w) {
+                if tbuf[y as usize * 480 + x as usize] == dawn.chrome_elevated.to_u32() {
+                    bleed += 1;
+                }
+            }
+        }
+        assert_eq!(bleed, 0, "search bar bled {bleed}px into sibling pane {}", sib.pane_id);
+    }
+    let mut mid_overlay = 0usize;
+    for y in mid_info.grid_rect.y..(mid_info.grid_rect.y + mid_info.grid_rect.h) {
+        for x in mid_info.grid_rect.x..(mid_info.grid_rect.x + mid_info.grid_rect.w) {
+            if tbuf[y as usize * 480 + x as usize] == dawn.chrome_elevated.to_u32() {
+                mid_overlay += 1;
+            }
+        }
+    }
+    assert!(mid_overlay > 0, "expected compact search bar rendered inside narrow middle pane");
 }

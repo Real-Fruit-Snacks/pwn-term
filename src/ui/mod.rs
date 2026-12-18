@@ -1037,16 +1037,23 @@ impl PwnTermApp {
 
     fn handle_palette_key(&mut self, event: &KeyEvent) {
         // Inline placeholder editor mode
-        if let Some(prompt) = self.command_palette.placeholder_prompt.as_mut() {
+        if self.command_palette.placeholder_prompt.is_some() {
             match &event.logical_key {
                 Key::Named(NamedKey::Escape) => {
                     self.command_palette.placeholder_prompt = None;
+                    self.rebuild_palette();
                 }
                 Key::Named(NamedKey::Tab) => {
                     self.command_palette.reveal_secrets = !self.command_palette.reveal_secrets;
+                    self.rebuild_palette();
                 }
                 Key::Named(NamedKey::Enter) => {
-                    if let Some(finished) = prompt.commit_current() {
+                    if let Some(finished) = self
+                        .command_palette
+                        .placeholder_prompt
+                        .as_mut()
+                        .and_then(|p| p.commit_current())
+                    {
                         self.command_palette.close();
                         if let Some(pane) = self.active_pane() {
                             pane.paste_text(&finished);
@@ -1054,15 +1061,21 @@ impl PwnTermApp {
                     }
                 }
                 Key::Named(NamedKey::Backspace) => {
-                    prompt.current_input.pop();
+                    if let Some(prompt) = self.command_palette.placeholder_prompt.as_mut() {
+                        prompt.current_input.pop();
+                    }
                 }
                 Key::Named(NamedKey::Space) => {
-                    prompt.current_input.push(' ');
+                    if let Some(prompt) = self.command_palette.placeholder_prompt.as_mut() {
+                        prompt.current_input.push(' ');
+                    }
                 }
                 _ => {
                     if let Some(txt) = event.text.as_deref() {
-                        for ch in txt.chars().filter(|c| !c.is_control()) {
-                            prompt.current_input.push(ch);
+                        if let Some(prompt) = self.command_palette.placeholder_prompt.as_mut() {
+                            for ch in txt.chars().filter(|c| !c.is_control()) {
+                                prompt.current_input.push(ch);
+                            }
                         }
                     }
                 }

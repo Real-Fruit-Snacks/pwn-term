@@ -97,7 +97,9 @@ fn main() -> ExitCode {
 
     if let Some(theme) = cli.theme {
         config.theme = theme.into();
-        console = console.with_light_bg(!config.theme.is_dark());
+        if !config.theme.is_dark() {
+            console = console.with_light_bg(true);
+        }
     }
     if cli.no_highlight {
         config.highlight.enabled = false;
@@ -321,18 +323,12 @@ fn run_subcommand(
         Command::Config { init } => {
             if init {
                 if config_path.exists() {
-                    eprintln!(
-                        "{}",
-                        console.fmt_info(&format!("config already exists at {}", config_path.display()))
-                    );
+                    console.info_err(&format!("config already exists at {}", config_path.display()));
                 } else if let Err(err) = config.save_starter(config_path) {
                     console.fail(&format!("{err}"));
                     return ExitCode::from(1);
                 } else {
-                    eprintln!(
-                        "{}",
-                        console.fmt_ok(&format!("wrote starter config to {}", config_path.display()))
-                    );
+                    console.ok_err(&format!("wrote starter config to {}", config_path.display()));
                 }
             }
             println!("# config path: {}", config_path.display());
