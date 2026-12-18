@@ -1,0 +1,1404 @@
+//! Native `winit` + `softbuffer` desktop application loop with Windows DWM dark titlebar,
+//! mouse text selection, Ctrl+Click highlighted token copy, split panes, recording, and palette.
+
+pub mod canvas;
+pub mod font;
+pub mod palette;
+pub mod renderer;
+
+use std::collections::HashMap;
+use std::num::NonZeroU32;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use alacritty_terminal::selection::SelectionType;
+use softbuffer::{Context as SoftContext, Surface};
+use winit::application::ApplicationHandler;
+use winit::dpi::LogicalSize;
+use winit::event::{ElementState, KeyEvent, MouseButton, MouseScrollDelta, WindowEvent};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
+use winit::keyboard::{Key, ModifiersState, NamedKey};
+use winit::window::{Window, WindowAttributes, WindowId};
+
+use crate::broker::paths::BrokerPaths;
+use crate::broker::playbooks::fill_placeholders;
+use crate::broker::BrokerWatcher;
+use crate::config::Config;
+use crate::highlight::SemanticHighlighter;
+use crate::record::short_display_path;
+use crate::terminal::backend::SessionBackend;
+use crate::terminal::input;
+use crate::terminal::layout::{focus_neighbor, Rect, SplitDir, Tab};
+use crate::terminal::{Pane, WakeCallback};
+use crate::theme::{Palette, ThemeKind};
+use crate::ui::font::{CellMetrics, FontAtlas};
+use crate::ui::palette::{CommandPalette, PaletteAction, PaletteCategory, PlaceholderPrompt};
+use crate::ui::renderer::{
+    render_frame, FrameHitMap, SearchState, Toast, ToastKind, HORIZON_RULE_H, PANE_HEADER_H,
+    STATUS_HUD_H, TAB_BAR_H,
+};
+
+#[derive(Debug, Clone)]
+pub enum AppEvent {
+    Wake,
+    CopyClipboard(String),
+}
+
+pub struct LaunchOptions {
+    pub config: Config,
+    pub broker_paths: BrokerPaths,
+    pub initial_backend: SessionBackend,
+    pub initial_target: Option<String>,
+    pub start_recording: bool,
+}
+
+pub fn run(opts: LaunchOptions) -> Result<(), String> {
+    let event_loop: EventLoop<AppEvent> = EventLoop::with_user_event()
+        .build()
+        .map_err(|e| format!("failed to initialize event loop: {e}"))?;
+    let proxy = event_loop.create_proxy();
+
+    let mut app = PwnTermApp::new(opts, proxy);
+    event_loop
+        .run_app(&mut app)
+        .map_err(|e| format!("window loop error: {e}"))
+}
+
+struct PwnTermApp {
+    config: Config,
+    palette: Palette,
+    fonts: FontAtlas,
+    font_size: f32,
+    proxy: EventLoopProxy<AppEvent>,
+    broker: BrokerWatcher,
+    initial_backend: SessionBackend,
+    initial_target: Option<String>,
+    start_recording: bool,
+
+    window: Option<Arc<Window>>,
+    _soft_ctx: Option<SoftContext<Arc<Window>>>,
+    surface: Option<Surface<Arc<Window>, Arc<Window>>>,
+    window_focused: bool,
+    scale_factor: f64,
+
+    next_id: u64,
+    tabs: Vec<Tab>,
+    active_tab: usize,
+    panes: HashMap<u64, Pane>,
+    highlighter: SemanticHighlighter,
+    command_palette: CommandPalette,
+    search: SearchState,
+    toast: Option<Toast>,
+    hit_map: FrameHitMap,
+
+    modifiers: ModifiersState,
+    mouse_pos: (f64, f64),
+    dragging_pane: Option<u64>,
+    last_click: Option<(Instant, u32, u32, u8)>,
+    clipboard: Option<arboard::Clipboard>,
+}
+
+impl PwnTermApp {
+    fn new(opts: LaunchOptions, proxy: EventLoopProxy<AppEvent>) -> Self {
+        let wake_proxy = proxy.clone();
+        let allow_wsl_exec = opts.initial_backend.is_wsl();
+        let broker = BrokerWatcher::start(
+            opts.broker_paths,
+            opts.config.broker.poll_ms,
+            opts.config.broker.ipc_endpoint.as_deref(),
+            allow_wsl_exec,
+            Some(Box::new(move || {
+                let _ = wake_proxy.send_event(AppEvent::Wake);
+            })),
+        );
+        let snap = broker.snapshot();
+        let palette = opts.config.theme.palette();
+        let fonts = FontAtlas::new(opts.config.font.custom_mono_path.as_deref());
+        let font_size = opts.config.font.size;
+        let highlighter = SemanticHighlighter::new(opts.config.highlight.clone(), Some(&snap));
+
+        Self {
+            config: opts.config,
+            palette,
+            fonts,
+            font_size,
+            proxy,
+            broker,
+            initial_backend: opts.initial_backend,
+            initial_target: opts.initial_target,
+            start_recording: opts.start_recording,
+            window: None,
+            _soft_ctx: None,
+            surface: None,
+            window_focused: true,
+            scale_factor: 1.0,
+            next_id: 1,
+            tabs: Vec::new(),
+            active_tab: 0,
+            panes: HashMap::new(),
+            highlighter,
+            command_palette: CommandPalette::default(),
+            search: SearchState::default(),
+            toast: None,
+            hit_map: FrameHitMap::default(),
+            modifiers: ModifiersState::empty(),
+            mouse_pos: (0.0, 0.0),
+            dragging_pane: None,
+            last_click: None,
+            clipboard: arboard::Clipboard::new().ok(),
+        }
+    }
+
+    fn alloc_id(&mut self) -> u64 {
+        let id = self.next_id;
+        self.next_id += 1;
+        id
+    }
+
+    fn metrics(&self) -> CellMetrics {
+        let scaled = self.font_size * self.scale_factor as f32;
+        self.fonts
+            .cell_metrics(scaled, self.config.font.line_height)
+    }
+
+    fn show_toast(&mut self, kind: ToastKind, msg: impl Into<String>) {
+        self.toast = Some(Toast {
+            kind,
+            message: msg.into(),
+            created: Instant::now(),
+        });
+        self.request_redraw();
+    }
+
+    fn request_redraw(&self) {
+        if let Some(w) = &self.window {
+            w.request_redraw();
+        }
+    }
+
+    fn wake_callback(&self) -> WakeCallback {
+        let p = self.proxy.clone();
+        Arc::new(move || {
+            let _ = p.send_event(AppEvent::Wake);
+        })
+    }
+
+    fn clipboard_callback(&self) -> Arc<dyn Fn(String) + Send + Sync> {
+        let p = self.proxy.clone();
+        Arc::new(move |text| {
+            let _ = p.send_event(AppEvent::CopyClipboard(text));
+        })
+    }
+
+    fn set_clipboard(&mut self, text: &str) {
+        if let Some(cb) = self.clipboard.as_mut() {
+            let _ = cb.set_text(text.to_string());
+        }
+    }
+
+    fn get_clipboard(&mut self) -> Option<String> {
+        self.clipboard.as_mut()?.get_text().ok()
+    }
+
+    fn spawn_pane(
+        &mut self,
+        backend: SessionBackend,
+        target_tag: Option<String>,
+        cols: u16,
+        rows: u16,
+    ) -> Result<u64, String> {
+        if backend.is_wsl() {
+            self.broker.enable_wsl_exec();
+        }
+        let id = self.alloc_id();
+        let snap = self.broker.snapshot();
+        let effective_target = target_tag
+            .or_else(|| snap.current_target().map(|t| t.name.clone()));
+        let target_ip = effective_target
+            .as_deref()
+            .and_then(|name| snap.target_by_name(name))
+            .and_then(|t| t.primary_address())
+            .map(String::from);
+
+        let pane = Pane::spawn(
+            id,
+            backend,
+            effective_target,
+            target_ip.as_deref(),
+            cols,
+            rows,
+            self.config.window.scrollback_lines,
+            self.wake_callback(),
+            self.clipboard_callback(),
+        )?;
+        self.panes.insert(id, pane);
+        Ok(id)
+    }
+
+    fn focused_pane_id(&self) -> Option<u64> {
+        self.tabs.get(self.active_tab).map(|t| t.focused)
+    }
+
+    fn active_pane(&self) -> Option<&Pane> {
+        self.focused_pane_id().and_then(|id| self.panes.get(&id))
+    }
+
+    fn active_pane_mut(&mut self) -> Option<&mut Pane> {
+        let id = self.focused_pane_id()?;
+        self.panes.get_mut(&id)
+    }
+
+    fn workspace_rect(&self) -> Rect {
+        let (w, h) = self
+            .window
+            .as_ref()
+            .map(|w| {
+                let sz = w.inner_size();
+                (sz.width, sz.height)
+            })
+            .unwrap_or((self.config.window.width, self.config.window.height));
+        let top = TAB_BAR_H + HORIZON_RULE_H;
+        Rect {
+            x: 0,
+            y: top,
+            w,
+            h: h.saturating_sub(top + STATUS_HUD_H),
+        }
+    }
+
+    fn sync_pane_sizes(&mut self) {
+        let ws = self.workspace_rect();
+        let metrics = self.metrics();
+        let pad = self.config.window.padding_px;
+
+        let Some(tab) = self.tabs.get(self.active_tab) else {
+            return;
+        };
+        let rects = tab.layout(ws, 1);
+        let multi = rects.len() > 1;
+        let zoomed = tab.zoomed;
+
+        for (pid, rect) in rects {
+            if let Some(pane) = self.panes.get_mut(&pid) {
+                let has_hdr =
+                    multi || pane.target_tag.is_some() || pane.recorder.is_recording() || zoomed;
+                let hdr_h = if has_hdr { PANE_HEADER_H } else { 0 };
+                let inner_w = rect.w.saturating_sub(pad * 2);
+                let inner_h = rect.h.saturating_sub(hdr_h + pad * 2);
+                let cols = (inner_w / metrics.cell_w.max(1)).max(10) as u16;
+                let rows = (inner_h / metrics.cell_h.max(1)).max(4) as u16;
+                pane.resize(cols, rows);
+            }
+        }
+    }
+
+    fn new_tab(&mut self, backend: SessionBackend, target_tag: Option<String>) {
+        let (cols, rows) = self.estimate_full_grid();
+        match self.spawn_pane(backend, target_tag, cols, rows) {
+            Ok(pid) => {
+                let tid = self.alloc_id();
+                self.tabs.push(Tab::new(tid, pid));
+                self.active_tab = self.tabs.len() - 1;
+                self.sync_pane_sizes();
+                self.request_redraw();
+            }
+            Err(err) => self.show_toast(ToastKind::Fail, err),
+        }
+    }
+
+    fn split_active(&mut self, dir: SplitDir, backend_override: Option<SessionBackend>) {
+        let Some(cur_id) = self.focused_pane_id() else {
+            return;
+        };
+        let (backend, tag) = match self.panes.get(&cur_id) {
+            Some(p) => (
+                backend_override.unwrap_or_else(|| p.backend.clone()),
+                p.target_tag.clone(),
+            ),
+            None => return,
+        };
+        let (cols, rows) = self.estimate_full_grid();
+        match self.spawn_pane(backend, tag, (cols / 2).max(20), (rows / 2).max(8)) {
+            Ok(new_id) => {
+                if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                    tab.zoomed = false;
+                    tab.root.split_pane(cur_id, dir, new_id);
+                    tab.focused = new_id;
+                }
+                self.sync_pane_sizes();
+                self.request_redraw();
+            }
+            Err(err) => self.show_toast(ToastKind::Fail, err),
+        }
+    }
+
+    fn close_pane(&mut self, pane_id: u64, event_loop: &ActiveEventLoop) {
+        if let Some(pane) = self.panes.remove(&pane_id) {
+            if let Some(done) = pane.stop_recording() {
+                self.show_toast(
+                    ToastKind::Ok,
+                    format!(
+                        "saved {} ({})",
+                        short_display_path(&done.cast_path),
+                        crate::record::format_duration(done.duration_secs)
+                    ),
+                );
+            }
+        }
+        // Remove pane from whichever tab owns it
+        let mut empty_tab: Option<usize> = None;
+        for (idx, tab) in self.tabs.iter_mut().enumerate() {
+            if tab.root.contains(pane_id) {
+                let old = tab.root.clone();
+                match old.remove_pane(pane_id) {
+                    Some(next_root) => {
+                        let mut ids = Vec::new();
+                        next_root.pane_ids(&mut ids);
+                        tab.root = next_root;
+                        tab.zoomed = false;
+                        if tab.focused == pane_id {
+                            tab.focused = *ids.first().unwrap_or(&0);
+                        }
+                    }
+                    None => {
+                        empty_tab = Some(idx);
+                    }
+                }
+                break;
+            }
+        }
+        if let Some(idx) = empty_tab {
+            self.tabs.remove(idx);
+            if self.tabs.is_empty() {
+                event_loop.exit();
+                return;
+            }
+            if self.active_tab >= self.tabs.len() {
+                self.active_tab = self.tabs.len() - 1;
+            }
+        }
+        self.sync_pane_sizes();
+        self.request_redraw();
+    }
+
+    fn reap_dead_panes(&mut self, event_loop: &ActiveEventLoop) {
+        let dead: Vec<u64> = self
+            .panes
+            .iter()
+            .filter(|(_, p)| !p.is_alive())
+            .map(|(&id, _)| id)
+            .collect();
+        for pid in dead {
+            self.close_pane(pid, event_loop);
+        }
+    }
+
+    fn estimate_full_grid(&self) -> (u16, u16) {
+        let ws = self.workspace_rect();
+        let m = self.metrics();
+        let cols = (ws.w.saturating_sub(self.config.window.padding_px * 2) / m.cell_w.max(1)).max(40) as u16;
+        let rows = (ws.h.saturating_sub(self.config.window.padding_px * 2) / m.cell_h.max(1)).max(12) as u16;
+        (cols, rows)
+    }
+
+    fn toggle_recording_active(&mut self) {
+        let Some(pid) = self.focused_pane_id() else {
+            return;
+        };
+        let is_rec = self
+            .panes
+            .get(&pid)
+            .is_some_and(|p| p.recorder.is_recording());
+        if is_rec {
+            if let Some(done) = self.panes.get(&pid).and_then(|p| p.stop_recording()) {
+                let txt_note = if done.text_path.is_some() {
+                    " + .txt"
+                } else {
+                    ""
+                };
+                self.show_toast(
+                    ToastKind::Ok,
+                    format!(
+                        "recording saved: {}{} ({})",
+                        short_display_path(&done.cast_path),
+                        txt_note,
+                        crate::record::format_duration(done.duration_secs)
+                    ),
+                );
+                self.sync_pane_sizes();
+            }
+        } else {
+            let snap = self.broker.snapshot();
+            let paths = self.broker.paths().clone();
+            let cfg = self.config.record.clone();
+            let ipc = self.broker.ipc().cloned();
+            let res = self
+                .panes
+                .get(&pid)
+                .map(|p| p.start_recording(&snap, &paths, &cfg, ipc));
+            match res {
+                Some(Ok((target, cast))) => {
+                    self.show_toast(
+                        ToastKind::Ok,
+                        format!("recording {} -> {}", target, short_display_path(&cast)),
+                    );
+                    self.sync_pane_sizes();
+                }
+                Some(Err(err)) => self.show_toast(ToastKind::Fail, err),
+                None => {}
+            }
+        }
+    }
+
+    fn cycle_theme(&mut self) {
+        let next = self.palette.kind.next();
+        self.palette = next.palette();
+        self.apply_window_chrome_theme(next);
+        self.show_toast(ToastKind::Info, format!("theme: {}", next.label()));
+    }
+
+    fn apply_window_chrome_theme(&self, kind: ThemeKind) {
+        #[cfg(target_os = "windows")]
+        if let Some(win) = &self.window {
+            apply_windows_dwm(win, kind.is_dark(), self.palette.dwm_caption_color());
+        }
+        #[cfg(not(target_os = "windows"))]
+        let _ = kind;
+    }
+
+    fn open_palette(&mut self, cat: PaletteCategory) {
+        let snap = self.broker.snapshot();
+        let pane_target = self
+            .active_pane()
+            .and_then(|p| p.target_tag.as_deref())
+            .and_then(|n| snap.target_by_name(n));
+        let is_rec = self
+            .active_pane()
+            .is_some_and(|p| p.recorder.is_recording());
+        let hl_on = self.highlighter.enabled();
+        self.command_palette.open_with(
+            cat,
+            &snap,
+            pane_target,
+            is_rec,
+            hl_on,
+            self.config.broker.default_lport,
+        );
+        self.request_redraw();
+    }
+
+    fn execute_palette_action(&mut self, action: PaletteAction) {
+        match action {
+            PaletteAction::InsertText(text) => {
+                // Check if any `<Placeholder>` remains — if so, ask user inline before inserting!
+                let (_, remaining) = fill_placeholders(&text, &std::collections::BTreeMap::new());
+                if !remaining.is_empty() && self.command_palette.active_playbook.is_some() {
+                    self.command_palette.placeholder_prompt = Some(PlaceholderPrompt {
+                        template: text,
+                        pending: remaining,
+                        index: 0,
+                        values: std::collections::BTreeMap::new(),
+                        current_input: String::new(),
+                    });
+                    self.request_redraw();
+                    return;
+                }
+                self.command_palette.close();
+                if let Some(pane) = self.active_pane() {
+                    pane.paste_text(&text);
+                }
+            }
+            PaletteAction::RunCommand(cmd) => {
+                self.command_palette.close();
+                if let Some(pane) = self.active_pane() {
+                    pane.write_bytes(format!("{cmd}\r").as_bytes());
+                }
+            }
+            PaletteAction::CopyText(text) => {
+                self.command_palette.close();
+                self.set_clipboard(&text);
+                self.show_toast(ToastKind::Ok, format!("copied {text}"));
+            }
+            PaletteAction::TagPaneTarget(tgt) => {
+                self.command_palette.close();
+                let label = tgt.clone().unwrap_or_else(|| "default".to_string());
+                if let Some(pane) = self.active_pane_mut() {
+                    pane.target_tag = tgt;
+                }
+                self.sync_pane_sizes();
+                self.show_toast(ToastKind::Ok, format!("pane target -> {label}"));
+            }
+            PaletteAction::CdToTarget {
+                target,
+                folder_posix,
+            } => {
+                self.command_palette.close();
+                if let Some(pane) = self.active_pane_mut() {
+                    pane.target_tag = Some(target.clone());
+                    pane.write_bytes(format!("cd '{folder_posix}'\r").as_bytes());
+                }
+                self.sync_pane_sizes();
+                self.show_toast(ToastKind::Ok, format!("pane target -> {target}"));
+            }
+            PaletteAction::OpenPlaybook(rel) => {
+                self.command_palette.active_playbook = Some(rel);
+                self.command_palette.query.clear();
+                self.command_palette.selected = 0;
+                self.command_palette.scroll = 0;
+                self.rebuild_palette();
+            }
+            PaletteAction::ToggleRecording => {
+                self.command_palette.close();
+                self.toggle_recording_active();
+            }
+            PaletteAction::ToggleHighlight => {
+                self.command_palette.close();
+                let on = self.highlighter.toggle();
+                self.show_toast(
+                    ToastKind::Info,
+                    if on {
+                        "semantic highlighting ON"
+                    } else {
+                        "semantic highlighting OFF"
+                    },
+                );
+            }
+            PaletteAction::CycleTheme => {
+                self.command_palette.close();
+                self.cycle_theme();
+            }
+            PaletteAction::SplitHorizontal => {
+                self.command_palette.close();
+                self.split_active(SplitDir::Horizontal, None);
+            }
+            PaletteAction::SplitVertical => {
+                self.command_palette.close();
+                self.split_active(SplitDir::Vertical, None);
+            }
+            PaletteAction::NewTabDefault => {
+                self.command_palette.close();
+                self.new_tab(self.initial_backend.clone(), None);
+            }
+            PaletteAction::NewTabLocal => {
+                self.command_palette.close();
+                self.new_tab(
+                    SessionBackend::Local {
+                        shell: self.config.backend.local_shell.clone(),
+                        cwd: None,
+                    },
+                    None,
+                );
+            }
+            PaletteAction::ToggleZoom => {
+                self.command_palette.close();
+                if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                    tab.zoomed = !tab.zoomed;
+                }
+                self.sync_pane_sizes();
+            }
+            PaletteAction::OpenBrokerPrompt => {
+                self.command_palette.close();
+                let snap = self.broker.snapshot();
+                let cmd = if let Some(b) = &snap.active_box {
+                    format!("pwn-broker resume {}", b.name)
+                } else {
+                    "pwn-broker list".to_string()
+                };
+                self.split_active(SplitDir::Horizontal, None);
+                if let Some(pane) = self.active_pane() {
+                    pane.write_bytes(format!("{cmd}\r").as_bytes());
+                }
+            }
+            PaletteAction::OpenNotesPane => {
+                self.command_palette.close();
+                let snap = self.broker.snapshot();
+                let Some(b) = &snap.active_box else {
+                    self.show_toast(ToastKind::Warn, "no active box open in pwn-broker");
+                    return;
+                };
+                let note_posix = format!("{}/notes.md", b.folder_posix);
+                let vimrc_posix = format!("{}/vim/vimrc", self.broker.paths().opt_posix);
+                self.split_active(SplitDir::Horizontal, None);
+                if let Some(pane) = self.active_pane() {
+                    pane.write_bytes(
+                        format!("vim -u '{vimrc_posix}' '{note_posix}'\r").as_bytes(),
+                    );
+                }
+            }
+            PaletteAction::RefreshBroker => {
+                self.command_palette.close();
+                let snap = self.broker.refresh_now();
+                self.highlighter.sync_broker(&snap);
+                self.show_toast(ToastKind::Ok, "pwn-broker state refreshed");
+            }
+        }
+        self.request_redraw();
+    }
+
+    fn rebuild_palette(&mut self) {
+        let snap = self.broker.snapshot();
+        let pane_target = self
+            .active_pane()
+            .and_then(|p| p.target_tag.as_deref())
+            .and_then(|n| snap.target_by_name(n));
+        let is_rec = self
+            .active_pane()
+            .is_some_and(|p| p.recorder.is_recording());
+        let hl_on = self.highlighter.enabled();
+        self.command_palette.rebuild(
+            &snap,
+            pane_target,
+            is_rec,
+            hl_on,
+            self.config.broker.default_lport,
+        );
+    }
+
+    fn handle_key(&mut self, event: KeyEvent, event_loop: &ActiveEventLoop) {
+        if event.state != ElementState::Pressed {
+            return;
+        }
+        let ctrl = self.modifiers.control_key();
+        let shift = self.modifiers.shift_key();
+        let alt = self.modifiers.alt_key();
+
+        // 1. Command Palette modal input
+        if self.command_palette.open {
+            self.handle_palette_key(&event);
+            return;
+        }
+
+        // 2. Viewport Search bar input
+        if self.search.open && self.handle_search_key(&event) {
+            return;
+        }
+
+        // 3. Global shortcuts
+        if ctrl && !alt {
+            if let Key::Character(c) = &event.logical_key {
+                let ch = c.to_ascii_lowercase();
+                if shift {
+                    match ch.as_str() {
+                        "p" => {
+                            self.open_palette(PaletteCategory::All);
+                            return;
+                        }
+                        "g" => {
+                            self.open_palette(PaletteCategory::Targets);
+                            return;
+                        }
+                        "u" => {
+                            self.open_palette(PaletteCategory::Creds);
+                            return;
+                        }
+                        "b" => {
+                            self.open_palette(PaletteCategory::Playbooks);
+                            return;
+                        }
+                        "s" => {
+                            self.open_palette(PaletteCategory::Serve);
+                            return;
+                        }
+                        "r" => {
+                            self.toggle_recording_active();
+                            return;
+                        }
+                        "h" => {
+                            let on = self.highlighter.toggle();
+                            self.show_toast(
+                                ToastKind::Info,
+                                if on {
+                                    "semantic highlighting ON"
+                                } else {
+                                    "semantic highlighting OFF"
+                                },
+                            );
+                            return;
+                        }
+                        "l" => {
+                            self.cycle_theme();
+                            return;
+                        }
+                        "t" => {
+                            let backend = self
+                                .active_pane()
+                                .map(|p| p.backend.clone())
+                                .unwrap_or_else(|| self.initial_backend.clone());
+                            self.new_tab(backend, None);
+                            return;
+                        }
+                        "w" => {
+                            if let Some(pid) = self.focused_pane_id() {
+                                self.close_pane(pid, event_loop);
+                            }
+                            return;
+                        }
+                        "d" => {
+                            self.split_active(SplitDir::Horizontal, None);
+                            return;
+                        }
+                        "e" => {
+                            self.split_active(SplitDir::Vertical, None);
+                            return;
+                        }
+                        "z" => {
+                            if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                                tab.zoomed = !tab.zoomed;
+                            }
+                            self.sync_pane_sizes();
+                            self.request_redraw();
+                            return;
+                        }
+                        "f" => {
+                            self.search.open = !self.search.open;
+                            self.request_redraw();
+                            return;
+                        }
+                        "c" => {
+                            if let Some(txt) = self.active_pane().and_then(|p| p.selected_text()) {
+                                if !txt.is_empty() {
+                                    self.set_clipboard(&txt);
+                                    self.show_toast(ToastKind::Ok, format!("copied {} chars", txt.len()));
+                                }
+                            }
+                            return;
+                        }
+                        "v" => {
+                            if let Some(txt) = self.get_clipboard() {
+                                if let Some(pane) = self.active_pane() {
+                                    pane.paste_text(&txt);
+                                }
+                            }
+                            return;
+                        }
+                        _ => {}
+                    }
+                } else {
+                    match ch.as_str() {
+                        "k" => {
+                            self.open_palette(PaletteCategory::All);
+                            return;
+                        }
+                        "=" | "+" => {
+                            self.font_size = (self.font_size + 1.0).min(32.0);
+                            self.sync_pane_sizes();
+                            self.request_redraw();
+                            return;
+                        }
+                        "-" => {
+                            self.font_size = (self.font_size - 1.0).max(9.0);
+                            self.sync_pane_sizes();
+                            self.request_redraw();
+                            return;
+                        }
+                        "0" => {
+                            self.font_size = self.config.font.size;
+                            self.sync_pane_sizes();
+                            self.request_redraw();
+                            return;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            if matches!(event.logical_key, Key::Named(NamedKey::Tab)) && !self.tabs.is_empty() {
+                if shift {
+                    self.active_tab = (self.active_tab + self.tabs.len() - 1) % self.tabs.len();
+                } else {
+                    self.active_tab = (self.active_tab + 1) % self.tabs.len();
+                }
+                self.sync_pane_sizes();
+                self.request_redraw();
+                return;
+            }
+        }
+
+        // Shift+PageUp / Shift+PageDown scrollback
+        if shift && !ctrl && !alt {
+            match event.logical_key {
+                Key::Named(NamedKey::PageUp) => {
+                    if let Some(p) = self.active_pane() {
+                        p.scroll_display(12);
+                        self.request_redraw();
+                    }
+                    return;
+                }
+                Key::Named(NamedKey::PageDown) => {
+                    if let Some(p) = self.active_pane() {
+                        p.scroll_display(-12);
+                        self.request_redraw();
+                    }
+                    return;
+                }
+                Key::Named(NamedKey::Insert) => {
+                    if let Some(txt) = self.get_clipboard() {
+                        if let Some(pane) = self.active_pane() {
+                            pane.paste_text(&txt);
+                        }
+                    }
+                    return;
+                }
+                _ => {}
+            }
+        }
+
+        // Alt+Arrow (focus neighbor split), Alt+Shift+Arrow (resize split), Alt+1..9 (switch tab)
+        if alt && !ctrl {
+            match &event.logical_key {
+                Key::Named(NamedKey::ArrowLeft) => {
+                    self.handle_split_arrow(-1, 0, shift);
+                    return;
+                }
+                Key::Named(NamedKey::ArrowRight) => {
+                    self.handle_split_arrow(1, 0, shift);
+                    return;
+                }
+                Key::Named(NamedKey::ArrowUp) => {
+                    self.handle_split_arrow(0, -1, shift);
+                    return;
+                }
+                Key::Named(NamedKey::ArrowDown) => {
+                    self.handle_split_arrow(0, 1, shift);
+                    return;
+                }
+                Key::Character(c) if !shift => {
+                    if let Some(digit) = c.chars().next().and_then(|ch| ch.to_digit(10)) {
+                        if (1..=9).contains(&digit) {
+                            let idx = (digit - 1) as usize;
+                            if idx < self.tabs.len() {
+                                self.active_tab = idx;
+                                self.sync_pane_sizes();
+                                self.request_redraw();
+                                return;
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        // 4. Forward key to active PTY
+        if let Some(pane) = self.active_pane() {
+            let mode = pane.mode();
+            if let Some(bytes) = input::encode_key(&event, self.modifiers, mode) {
+                pane.scroll_to_bottom();
+                pane.clear_selection();
+                pane.write_bytes(&bytes);
+                self.request_redraw();
+            }
+        }
+    }
+
+    fn handle_split_arrow(&mut self, dx: i32, dy: i32, resize: bool) {
+        let ws = self.workspace_rect();
+        if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+            if resize {
+                let (dir, delta) = if dx != 0 {
+                    (SplitDir::Horizontal, dx as f32 * 0.05)
+                } else {
+                    (SplitDir::Vertical, dy as f32 * 0.05)
+                };
+                tab.root.resize_pane(tab.focused, dir, delta);
+                self.sync_pane_sizes();
+            } else {
+                let rects = tab.layout(ws, 1);
+                if let Some(next) = focus_neighbor(&rects, tab.focused, dx, dy) {
+                    tab.focused = next;
+                }
+            }
+            self.request_redraw();
+        }
+    }
+
+    fn handle_palette_key(&mut self, event: &KeyEvent) {
+        // Inline placeholder editor mode
+        if let Some(prompt) = self.command_palette.placeholder_prompt.as_mut() {
+            match &event.logical_key {
+                Key::Named(NamedKey::Escape) => {
+                    self.command_palette.placeholder_prompt = None;
+                }
+                Key::Named(NamedKey::Enter) => {
+                    if let Some(finished) = prompt.commit_current() {
+                        self.command_palette.close();
+                        if let Some(pane) = self.active_pane() {
+                            pane.paste_text(&finished);
+                        }
+                    }
+                }
+                Key::Named(NamedKey::Backspace) => {
+                    prompt.current_input.pop();
+                }
+                Key::Named(NamedKey::Space) => {
+                    prompt.current_input.push(' ');
+                }
+                _ => {
+                    if let Some(txt) = event.text.as_deref() {
+                        for ch in txt.chars().filter(|c| !c.is_control()) {
+                            prompt.current_input.push(ch);
+                        }
+                    }
+                }
+            }
+            self.request_redraw();
+            return;
+        }
+
+        match &event.logical_key {
+            Key::Named(NamedKey::Escape) => {
+                if self.command_palette.active_playbook.is_some() {
+                    self.command_palette.active_playbook = None;
+                    self.command_palette.query = "?".to_string();
+                    self.rebuild_palette();
+                } else {
+                    self.command_palette.close();
+                }
+            }
+            Key::Named(NamedKey::ArrowDown) => self.command_palette.move_selection(1),
+            Key::Named(NamedKey::ArrowUp) => self.command_palette.move_selection(-1),
+            Key::Named(NamedKey::PageDown) => self.command_palette.move_selection(8),
+            Key::Named(NamedKey::PageUp) => self.command_palette.move_selection(-8),
+            Key::Named(NamedKey::Tab) => {
+                self.command_palette.reveal_secrets = !self.command_palette.reveal_secrets;
+                self.rebuild_palette();
+            }
+            Key::Named(NamedKey::Enter) => {
+                if let Some(item) = self.command_palette.selected_item().cloned() {
+                    self.execute_palette_action(item.action);
+                }
+                return;
+            }
+            Key::Named(NamedKey::Backspace) => {
+                if self.command_palette.query.is_empty()
+                    && self.command_palette.active_playbook.is_some()
+                {
+                    self.command_palette.active_playbook = None;
+                    self.command_palette.query = "?".to_string();
+                } else {
+                    self.command_palette.query.pop();
+                }
+                self.rebuild_palette();
+            }
+            Key::Named(NamedKey::Space) => {
+                self.command_palette.query.push(' ');
+                self.rebuild_palette();
+            }
+            _ => {
+                if !self.modifiers.control_key() && !self.modifiers.alt_key() {
+                    if let Some(txt) = event.text.as_deref() {
+                        let mut changed = false;
+                        for ch in txt.chars().filter(|c| !c.is_control()) {
+                            self.command_palette.query.push(ch);
+                            changed = true;
+                        }
+                        if changed {
+                            self.rebuild_palette();
+                        }
+                    }
+                }
+            }
+        }
+        self.request_redraw();
+    }
+
+    fn handle_search_key(&mut self, event: &KeyEvent) -> bool {
+        match &event.logical_key {
+            Key::Named(NamedKey::Escape) => {
+                self.search.open = false;
+                self.search.query.clear();
+                self.request_redraw();
+                true
+            }
+            Key::Named(NamedKey::Backspace) => {
+                self.search.query.pop();
+                self.request_redraw();
+                true
+            }
+            Key::Named(NamedKey::Space) => {
+                self.search.query.push(' ');
+                self.request_redraw();
+                true
+            }
+            Key::Named(NamedKey::Enter) => {
+                self.search.open = false;
+                self.request_redraw();
+                true
+            }
+            _ => {
+                if !self.modifiers.control_key() && !self.modifiers.alt_key() {
+                    if let Some(txt) = event.text.as_deref() {
+                        for ch in txt.chars().filter(|c| !c.is_control()) {
+                            self.search.query.push(ch);
+                        }
+                        self.request_redraw();
+                        return true;
+                    }
+                }
+                false
+            }
+        }
+    }
+
+    fn handle_mouse_button(&mut self, state: ElementState, button: MouseButton) {
+        let px = self.mouse_pos.0.max(0.0) as u32;
+        let py = self.mouse_pos.1.max(0.0) as u32;
+
+        if state == ElementState::Released {
+            if button == MouseButton::Left {
+                if let Some(pid) = self.dragging_pane.take() {
+                    if self.config.window.copy_on_select {
+                        if let Some(txt) = self.panes.get(&pid).and_then(|p| p.selected_text()) {
+                            if !txt.is_empty() {
+                                self.set_clipboard(&txt);
+                                self.show_toast(ToastKind::Ok, format!("copied {} chars", txt.len()));
+                            }
+                        }
+                    }
+                }
+            }
+            return;
+        }
+
+        if button == MouseButton::Right {
+            if let Some(txt) = self.get_clipboard() {
+                if let Some(pane) = self.active_pane() {
+                    pane.paste_text(&txt);
+                }
+            }
+            return;
+        }
+
+        if button != MouseButton::Left {
+            return;
+        }
+
+        if self.command_palette.open {
+            self.command_palette.close();
+            self.request_redraw();
+            return;
+        }
+
+        // Top tab bar hits
+        for &(idx, rect) in &self.hit_map.tabs {
+            if rect.contains(px, py) {
+                self.active_tab = idx;
+                self.sync_pane_sizes();
+                self.request_redraw();
+                return;
+            }
+        }
+        if self.hit_map.new_tab_btn.is_some_and(|r| r.contains(px, py)) {
+            let backend = self
+                .active_pane()
+                .map(|p| p.backend.clone())
+                .unwrap_or_else(|| self.initial_backend.clone());
+            self.new_tab(backend, None);
+            return;
+        }
+        if self
+            .hit_map
+            .hl_toggle_btn
+            .is_some_and(|r| r.contains(px, py))
+        {
+            let on = self.highlighter.toggle();
+            self.show_toast(
+                ToastKind::Info,
+                if on {
+                    "semantic highlighting ON"
+                } else {
+                    "semantic highlighting OFF"
+                },
+            );
+            return;
+        }
+        if self
+            .hit_map
+            .theme_toggle_btn
+            .is_some_and(|r| r.contains(px, py))
+        {
+            self.cycle_theme();
+            return;
+        }
+
+        // Pane hit -> focus, Ctrl+Click copy highlighted token, or start selection
+        let metrics = self.metrics();
+        let pane_hit = self
+            .hit_map
+            .panes
+            .iter()
+            .find(|p| p.outer.contains(px, py))
+            .cloned();
+
+        if let Some(info) = pane_hit {
+            if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                tab.focused = info.pane_id;
+            }
+
+            if info.grid_rect.contains(px, py) {
+                let col = ((px - info.grid_rect.x) / metrics.cell_w.max(1)) as usize;
+                let row = ((py - info.grid_rect.y) / metrics.cell_h.max(1)) as usize;
+
+                // Ctrl+Click on any highlighted IP, MAC, URL, hash, or hostname -> instant copy!
+                if self.modifiers.control_key() {
+                    if let Some(spans) = info.row_highlights.get(row) {
+                        if let Some(token) = SemanticHighlighter::copyable_token_at(spans, col) {
+                            let owned = token.to_string();
+                            self.set_clipboard(&owned);
+                            self.show_toast(ToastKind::Ok, format!("copied {owned}"));
+                            return;
+                        }
+                    }
+                }
+
+                // Detect double/triple click for word/line selection
+                let now = Instant::now();
+                let click_count = match self.last_click {
+                    Some((prev_t, prev_x, prev_y, count))
+                        if now.duration_since(prev_t) < Duration::from_millis(400)
+                            && px.abs_diff(prev_x) < 6
+                            && py.abs_diff(prev_y) < 6 =>
+                    {
+                        (count % 3) + 1
+                    }
+                    _ => 1,
+                };
+                self.last_click = Some((now, px, py, click_count));
+
+                let sel_kind = match click_count {
+                    2 => SelectionType::Semantic,
+                    3 => SelectionType::Lines,
+                    _ => SelectionType::Simple,
+                };
+                if let Some(pane) = self.panes.get(&info.pane_id) {
+                    pane.start_selection(col, row, sel_kind);
+                    self.dragging_pane = Some(info.pane_id);
+                }
+            }
+            self.request_redraw();
+        }
+    }
+
+    fn handle_cursor_moved(&mut self, x: f64, y: f64) {
+        self.mouse_pos = (x, y);
+        if let Some(pid) = self.dragging_pane {
+            let px = x.max(0.0) as u32;
+            let py = y.max(0.0) as u32;
+            let metrics = self.metrics();
+            if let Some(info) = self.hit_map.panes.iter().find(|p| p.pane_id == pid) {
+                let col = (px.saturating_sub(info.grid_rect.x) / metrics.cell_w.max(1)) as usize;
+                let row = (py.saturating_sub(info.grid_rect.y) / metrics.cell_h.max(1)) as usize;
+                if let Some(pane) = self.panes.get(&pid) {
+                    pane.update_selection(col, row);
+                    self.request_redraw();
+                }
+            }
+        }
+    }
+
+    fn redraw(&mut self) {
+        let Some(sz) = self.window.as_ref().map(|w| w.inner_size()) else {
+            return;
+        };
+        if sz.width == 0 || sz.height == 0 {
+            return;
+        }
+
+        // Expire old toasts cleanly and sync broker snapshot before borrowing surface
+        if self
+            .toast
+            .as_ref()
+            .is_some_and(|t| t.created.elapsed() > Duration::from_secs(3))
+        {
+            self.toast = None;
+        }
+
+        let snap = self.broker.snapshot();
+        self.highlighter.sync_broker(&snap);
+        let metrics = self.metrics();
+
+        let Some(surface) = self.surface.as_mut() else {
+            return;
+        };
+        if let (Some(w), Some(h)) = (NonZeroU32::new(sz.width), NonZeroU32::new(sz.height)) {
+            let _ = surface.resize(w, h);
+        }
+        let Ok(mut buffer) = surface.buffer_mut() else {
+            return;
+        };
+
+        let hit = render_frame(
+            &mut buffer,
+            sz.width,
+            sz.height,
+            &self.palette,
+            &mut self.fonts,
+            metrics,
+            &self.tabs,
+            self.active_tab,
+            &self.panes,
+            &snap,
+            &mut self.highlighter,
+            &self.command_palette,
+            &self.search,
+            self.toast.as_ref(),
+            self.window_focused,
+            self.config.window.padding_px,
+        );
+        let _ = buffer.present();
+        self.hit_map = hit;
+    }
+}
+
+impl ApplicationHandler<AppEvent> for PwnTermApp {
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        if self.window.is_some() {
+            return;
+        }
+        let attrs = WindowAttributes::default()
+            .with_title("pwn-term")
+            .with_inner_size(LogicalSize::new(
+                self.config.window.width,
+                self.config.window.height,
+            ))
+            .with_min_inner_size(LogicalSize::new(480, 320));
+        let window = match event_loop.create_window(attrs) {
+            Ok(w) => Arc::new(w),
+            Err(err) => {
+                eprintln!("[x] could not create window: {err}");
+                event_loop.exit();
+                return;
+            }
+        };
+        self.scale_factor = window.scale_factor();
+
+        let soft_ctx = SoftContext::new(Arc::clone(&window)).expect("softbuffer context");
+        let surface = Surface::new(&soft_ctx, Arc::clone(&window)).expect("softbuffer surface");
+
+        self.window = Some(window);
+        self._soft_ctx = Some(soft_ctx);
+        self.surface = Some(surface);
+        self.apply_window_chrome_theme(self.palette.kind);
+
+        // Spawn initial pane
+        self.new_tab(self.initial_backend.clone(), self.initial_target.clone());
+        if self.start_recording {
+            self.toggle_recording_active();
+        }
+        self.request_redraw();
+    }
+
+    fn user_event(&mut self, event_loop: &ActiveEventLoop, event: AppEvent) {
+        match event {
+            AppEvent::Wake => {
+                self.reap_dead_panes(event_loop);
+                self.request_redraw();
+            }
+            AppEvent::CopyClipboard(text) => {
+                self.set_clipboard(&text);
+            }
+        }
+    }
+
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        // Tick once per second while a recording timer or toast is active so HUD stays live.
+        let any_recording = self.panes.values().any(|p| p.recorder.is_recording());
+        if any_recording || self.toast.is_some() {
+            event_loop.set_control_flow(ControlFlow::WaitUntil(
+                Instant::now() + Duration::from_secs(1),
+            ));
+            if any_recording {
+                self.request_redraw();
+            }
+        } else {
+            event_loop.set_control_flow(ControlFlow::Wait);
+        }
+    }
+
+    fn window_event(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        _window_id: WindowId,
+        event: WindowEvent,
+    ) {
+        match event {
+            WindowEvent::CloseRequested => {
+                for pane in self.panes.values() {
+                    let _ = pane.stop_recording();
+                }
+                event_loop.exit();
+            }
+            WindowEvent::Focused(f) => {
+                self.window_focused = f;
+                self.request_redraw();
+            }
+            WindowEvent::Resized(_) => {
+                self.sync_pane_sizes();
+                self.request_redraw();
+            }
+            WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
+                self.scale_factor = scale_factor;
+                self.sync_pane_sizes();
+                self.request_redraw();
+            }
+            WindowEvent::ModifiersChanged(m) => {
+                self.modifiers = m.state();
+            }
+            WindowEvent::KeyboardInput { event, .. } => {
+                self.handle_key(event, event_loop);
+            }
+            WindowEvent::CursorMoved { position, .. } => {
+                self.handle_cursor_moved(position.x, position.y);
+            }
+            WindowEvent::MouseInput { state, button, .. } => {
+                self.handle_mouse_button(state, button);
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                let lines = match delta {
+                    MouseScrollDelta::LineDelta(_, y) => (y * 3.0).round() as i32,
+                    MouseScrollDelta::PixelDelta(pos) => (pos.y / 18.0).round() as i32,
+                };
+                if lines != 0 {
+                    if self.command_palette.open {
+                        self.command_palette.move_selection(if lines > 0 { -1 } else { 1 });
+                    } else if let Some(p) = self.active_pane() {
+                        p.scroll_display(lines);
+                    }
+                    self.request_redraw();
+                }
+            }
+            WindowEvent::RedrawRequested => {
+                self.reap_dead_panes(event_loop);
+                self.redraw();
+            }
+            _ => {}
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn apply_windows_dwm(window: &Window, dark: bool, caption_bgr: u32) {
+    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    let Ok(handle) = window.window_handle() else {
+        return;
+    };
+    let RawWindowHandle::Win32(win32) = handle.as_raw() else {
+        return;
+    };
+    let hwnd = win32.hwnd.get() as *mut std::ffi::c_void;
+    let dark_val: i32 = if dark { 1 } else { 0 };
+    unsafe {
+        // DWMWA_USE_IMMERSIVE_DARK_MODE = 20, DWMWA_CAPTION_COLOR = 35
+        windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute(
+            hwnd,
+            20,
+            &dark_val as *const _ as *const std::ffi::c_void,
+            std::mem::size_of::<i32>() as u32,
+        );
+        windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute(
+            hwnd,
+            35,
+            &caption_bgr as *const _ as *const std::ffi::c_void,
+            std::mem::size_of::<u32>() as u32,
+        );
+    }
+}

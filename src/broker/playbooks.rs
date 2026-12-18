@@ -1,0 +1,452 @@
+//! Parser and placeholder auto-fill engine for `pwn-playbooks`.
+//!
+//! Matches `pwn-broker/src/pwn_broker/playbooks.py` (fold markers `{{{`/`}}}`,
+//! vim run blocks `my`..`'y`, `END OF <NAME> PLAYBOOK` footers, and `<Placeholder>` syntax).
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
+
+use regex::Regex;
+
+use crate::broker::model::{BrokerSnapshot, CredInfo, PlaybookCommand, PlaybookEntry, TargetInfo};
+use crate::broker::paths::BrokerPaths;
+
+const FOLD_START: &str = "{{{";
+const FOLD_END: &str = "}}}";
+const PLAYBOOK_PREFIX: &str = "Playbook: ";
+const RUN_BLOCK_START: &str = "my";
+const RUN_BLOCK_END: &str = "'y";
+const FIELD_GAP: &str = "   ";
+
+static PLACEHOLDER_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"<[A-Z][0-9A-Za-z_-]*(?: [0-9A-Za-z_-]+)*>").expect("valid placeholder regex")
+});
+
+static END_LINE_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^END OF \S+ PLAYBOOK$").expect("valid end-line regex"));
+
+/// Discover all installed playbooks from `pwn-broker`'s `/opt/pwn-broker/run/notes`
+/// file or directly from `/opt/pwn-broker/tools/`.
+pub fn load_playbooks(paths: &BrokerPaths) -> Vec<PlaybookEntry> {
+    let mut roots: Vec<(String, PathBuf)> = Vec::new();
+
+    // Primary source: `/opt/pwn-broker/run/notes` written by `pwn-broker` when a box opens.
+    if let Ok(text) = fs::read_to_string(paths.run_notes()) {
+        for line in text.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let host = paths.posix_to_host(trimmed);
+            if host.is_dir() {
+                let pkg = host
+                    .parent()
+                    .and_then(|p| p.file_name())
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_else(|| "playbooks".to_string());
+                roots.push((pkg, host));
+            }
+        }
+    }
+
+    // Fallback: inspect `/opt/pwn-broker/tools/installed.toml` for notes packages.
+    if roots.is_empty() {
+        if let Ok(text) = fs::read_to_string(paths.tools_state()) {
+            if let Ok(val) = toml::from_str::<toml::Value>(&text) {
+                if let Some(arr) = val.get("tool").and_then(|v| v.as_array()) {
+                    for row in arr {
+                        if let Some(notes_posix) = row.get("notes").and_then(|v| v.as_str()) {
+                            let host = paths.posix_to_host(notes_posix);
+                            if host.is_dir() {
+                                let pkg = row
+                                    .get("name")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("playbooks")
+                                    .to_string();
+                                roots.push((pkg, host));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Second fallback: check `<opt>/tools/playbooks` directly.
+    if roots.is_empty() {
+        let direct = paths.tools_dir().join("playbooks");
+        if direct.is_dir() {
+            roots.push(("playbooks".to_string(), direct));
+        }
+    }
+
+    let mut out = Vec::new();
+    let mut seen = BTreeSet::new();
+    for (pkg, root) in roots {
+        let mut files = Vec::new();
+        collect_markdown(&root, &mut files);
+        for file in files {
+            if !seen.insert(file.clone()) {
+                continue;
+            }
+            if let Some(entry) = parse_playbook_file(&root, &file, &pkg) {
+                out.push(entry);
+            }
+        }
+    }
+
+    out.sort_by(|a, b| a.rel.cmp(&b.rel).then_with(|| a.package.cmp(&b.package)));
+    out
+}
+
+fn collect_markdown(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut items: Vec<_> = entries.flatten().collect();
+    items.sort_by_key(|e| e.file_name());
+    for entry in items {
+        let path = entry.path();
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
+        if ft.is_symlink() {
+            continue;
+        }
+        if ft.is_dir() {
+            collect_markdown(&path, out);
+        } else if ft.is_file() && path.extension().and_then(|e| e.to_str()) == Some("md") {
+            out.push(path);
+        }
+    }
+}
+
+pub fn parse_playbook_file(root: &Path, file: &Path, package: &str) -> Option<PlaybookEntry> {
+    let raw = fs::read_to_string(file).ok()?;
+    let rel = file
+        .strip_prefix(root)
+        .ok()?
+        .with_extension("")
+        .to_string_lossy()
+        .replace('\\', "/");
+    let name = file.file_stem()?.to_string_lossy().to_string();
+    Some(parse_playbook_text(&name, &rel, package, file, &raw))
+}
+
+pub fn parse_playbook_text(
+    name: &str,
+    rel: &str,
+    package: &str,
+    file_host: &Path,
+    raw: &str,
+) -> PlaybookEntry {
+    let lines: Vec<String> = raw.lines().map(String::from).collect();
+    let (title, body_lines) = strip_playbook_envelope(&lines);
+
+    let mut placeholders = BTreeSet::new();
+    for line in &body_lines {
+        for m in PLACEHOLDER_RE.find_iter(line) {
+            placeholders.insert(m.as_str().to_string());
+        }
+    }
+
+    let commands = extract_commands(&body_lines);
+    PlaybookEntry {
+        name: name.to_string(),
+        rel: rel.to_string(),
+        title: if title.is_empty() {
+            name.to_string()
+        } else {
+            title
+        },
+        package: package.to_string(),
+        file_host: file_host.to_path_buf(),
+        placeholders: placeholders.into_iter().collect(),
+        body_lines,
+        commands,
+    }
+}
+
+/// Strip `{{{` / `Playbook: ...` / vim run block (`my` .. `'y`) / `END OF ... PLAYBOOK` / `}}}`.
+fn strip_playbook_envelope(lines: &[String]) -> (String, Vec<String>) {
+    let has_header = lines.len() > 1
+        && lines[0].trim() == FOLD_START
+        && lines[1].starts_with(PLAYBOOK_PREFIX);
+
+    let (title, mut body) = if !has_header {
+        (String::new(), lines.to_vec())
+    } else {
+        let h = &lines[1][PLAYBOOK_PREFIX.len()..];
+        let title = match h.rsplitn(3, FIELD_GAP).collect::<Vec<_>>().as_slice() {
+            [_, _, t] => t.trim().to_string(),
+            _ => h.trim().to_string(),
+        };
+        let end = find_fold_end(lines, 0);
+        let slice = if lines.get(end).map(|l| l.trim()) == Some(FOLD_END) {
+            &lines[2..end]
+        } else {
+            &lines[2..]
+        };
+        let mut body: Vec<String> = slice.to_vec();
+        if body.first().map(String::as_str) == Some(RUN_BLOCK_START) {
+            if let Some(pos) = body.iter().position(|l| l == RUN_BLOCK_END) {
+                body = body[pos + 1..].to_vec();
+            }
+        }
+        if let Some(last_non_empty) = body.iter().rposition(|l| !l.trim().is_empty()) {
+            if END_LINE_RE.is_match(body[last_non_empty].trim()) {
+                body.truncate(last_non_empty);
+            }
+        }
+        (title, body)
+    };
+
+    while body.first().is_some_and(|l| l.trim().is_empty()) {
+        body.remove(0);
+    }
+    while body.last().is_some_and(|l| l.trim().is_empty()) {
+        body.pop();
+    }
+    (title, body)
+}
+
+fn find_fold_end(lines: &[String], start: usize) -> usize {
+    let mut depth: i32 = 0;
+    for (i, line) in lines.iter().enumerate().skip(start) {
+        let s = line.trim();
+        if s == FOLD_START {
+            depth += 1;
+        } else if s == FOLD_END {
+            depth -= 1;
+            if depth == 0 {
+                return i;
+            }
+        }
+    }
+    lines.len().saturating_sub(1)
+}
+
+/// Extract runnable commands from fenced code blocks and single-line command entries.
+fn extract_commands(lines: &[String]) -> Vec<PlaybookCommand> {
+    let mut commands = Vec::new();
+    let mut section = String::new();
+    let mut in_fence = false;
+    let mut fence_buf: Vec<String> = Vec::new();
+
+    for line in lines {
+        let trimmed = line.trim();
+        if trimmed.starts_with("```") {
+            if in_fence {
+                for cmd in flush_fence(&fence_buf) {
+                    commands.push(PlaybookCommand {
+                        section: section.clone(),
+                        command: cmd,
+                    });
+                }
+                fence_buf.clear();
+                in_fence = false;
+            } else {
+                in_fence = true;
+            }
+            continue;
+        }
+        if in_fence {
+            fence_buf.push(line.clone());
+            continue;
+        }
+        if let Some(heading) = trimmed.strip_prefix('#') {
+            section = heading.trim_start_matches('#').trim().to_string();
+        } else if trimmed.starts_with("===") || trimmed.starts_with("---") {
+            continue;
+        } else if !trimmed.is_empty()
+            && !trimmed.starts_with("- ")
+            && !trimmed.starts_with("* ")
+            && (trimmed.contains('<') && trimmed.contains('>'))
+            && looks_like_command(trimmed)
+        {
+            commands.push(PlaybookCommand {
+                section: section.clone(),
+                command: trimmed.to_string(),
+            });
+        }
+    }
+
+    if in_fence && !fence_buf.is_empty() {
+        for cmd in flush_fence(&fence_buf) {
+            commands.push(PlaybookCommand {
+                section: section.clone(),
+                command: cmd,
+            });
+        }
+    }
+
+    commands
+}
+
+fn flush_fence(lines: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut current = String::new();
+    for raw in lines {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            if !current.is_empty() {
+                out.push(std::mem::take(&mut current));
+            }
+            continue;
+        }
+        if let Some(cont) = trimmed.strip_suffix('\\') {
+            current.push_str(cont.trim_end());
+            current.push(' ');
+        } else {
+            current.push_str(trimmed);
+            out.push(std::mem::take(&mut current));
+        }
+    }
+    if !current.is_empty() {
+        out.push(current);
+    }
+    out
+}
+
+fn looks_like_command(line: &str) -> bool {
+    let first = line.split_whitespace().next().unwrap_or("");
+    !first.is_empty()
+        && first
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/' | ':' | '$'))
+        && !first.ends_with(':')
+}
+
+/// Build automatic placeholder substitutions from the live `pwn-broker` state.
+pub fn build_auto_vars(
+    snapshot: &BrokerSnapshot,
+    pane_target: Option<&TargetInfo>,
+    selected_cred: Option<&CredInfo>,
+    default_lport: u16,
+) -> BTreeMap<String, String> {
+    let mut vars = BTreeMap::new();
+    let target = pane_target.or_else(|| snapshot.current_target());
+
+    if let Some(t) = target {
+        if let Some(ip) = t.ips.first() {
+            for key in ["<TargetIP>", "<Target>", "<IP>", "<RHOST>", "<DC_IP>", "<DCIP>"] {
+                vars.insert(key.to_string(), ip.clone());
+            }
+        }
+        if let Some(host) = t.hostnames.first() {
+            for key in ["<TargetHost>", "<Hostname>", "<Host>", "<FQDN>", "<TargetFQDN>"] {
+                vars.insert(key.to_string(), host.clone());
+            }
+            // Infer AD domain from FQDN (e.g. `dc01.forest.htb.local` -> `forest.htb.local`,
+            // or `forest.htb.local` -> `forest.htb.local`).
+            let parts: Vec<&str> = host.split('.').collect();
+            if parts.len() >= 3 {
+                let dom = parts[1..].join(".");
+                vars.entry("<Domain>".to_string()).or_insert(dom);
+            } else if parts.len() == 2 {
+                vars.entry("<Domain>".to_string()).or_insert(host.clone());
+            }
+        }
+        vars.insert("<TargetName>".to_string(), t.name.clone());
+        if let Some(box_info) = &snapshot.active_box {
+            let tdir = format!("{}/targets/{}", box_info.folder_posix, t.name);
+            vars.insert("<TargetDir>".to_string(), tdir.clone());
+            vars.insert("<LootDir>".to_string(), format!("{tdir}/loot"));
+            vars.insert("<ScansDir>".to_string(), format!("{tdir}/scans"));
+        }
+    }
+
+    if let Some(box_info) = &snapshot.active_box {
+        vars.insert("<BoxDir>".to_string(), box_info.folder_posix.clone());
+        vars.insert("<BoxName>".to_string(), box_info.name.clone());
+    }
+
+    if let Some(vpn_ip) = &snapshot.vpn.address {
+        for key in ["<LHOST>", "<AttackerIP>", "<LocalIP>", "<TunIP>"] {
+            vars.insert(key.to_string(), vpn_ip.clone());
+        }
+    }
+    vars.insert("<LPORT>".to_string(), default_lport.to_string());
+
+    if let Some(cred) = selected_cred.or_else(|| snapshot.creds.first()) {
+        if !cred.username.is_empty() {
+            for key in ["<User>", "<Username>", "<Account>"] {
+                vars.insert(key.to_string(), cred.username.clone());
+            }
+        }
+        if !cred.domain.is_empty() {
+            vars.insert("<Domain>".to_string(), cred.domain.clone());
+        }
+        if !cred.secret.is_empty() {
+            if cred.is_hash() {
+                for key in ["<Hash>", "<NTHash>", "<NTLM>"] {
+                    vars.insert(key.to_string(), cred.secret.clone());
+                }
+            } else {
+                for key in ["<Pass>", "<Password>", "<Secret>"] {
+                    vars.insert(key.to_string(), cred.secret.clone());
+                }
+            }
+        }
+    }
+
+    vars
+}
+
+/// Apply `vars` to `template` and return `(filled_text, remaining_unfilled_placeholders)`.
+pub fn fill_placeholders(template: &str, vars: &BTreeMap<String, String>) -> (String, Vec<String>) {
+    let mut out = template.to_string();
+    for (k, v) in vars {
+        if !v.is_empty() {
+            out = out.replace(k, v);
+        }
+    }
+    let remaining: BTreeSet<String> = PLACEHOLDER_RE
+        .find_iter(&out)
+        .map(|m| m.as_str().to_string())
+        .collect();
+    (out, remaining.into_iter().collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_pwn_playbook_envelope_and_fills_vars() {
+        let sample = "\
+{{{
+Playbook: SMB Enumeration   02-enum/smb   2026.12.04
+my
+:s/<TargetIP>//g
+'y
+
+## Enumerate shares
+```sh
+nxc smb <TargetIP> -u '<User>' -p '<Pass>' --shares
+smbclient -L //<TargetIP>/ -U '<Domain>\\<User>%<Pass>'
+```
+
+END OF SMB PLAYBOOK
+}}}
+";
+        let pb = parse_playbook_text("smb", "02-enum/smb", "playbooks", Path::new("smb.md"), sample);
+        assert_eq!(pb.title, "SMB Enumeration");
+        assert_eq!(pb.commands.len(), 2);
+        assert!(pb.placeholders.contains(&"<TargetIP>".to_string()));
+        assert!(pb.placeholders.contains(&"<Domain>".to_string()));
+
+        let mut vars = BTreeMap::new();
+        vars.insert("<TargetIP>".into(), "10.10.10.161".into());
+        vars.insert("<User>".into(), "svc-alfresco".into());
+        vars.insert("<Pass>".into(), "s3rvice".into());
+        let (filled, rem) = fill_placeholders(&pb.commands[1].command, &vars);
+        assert_eq!(
+            filled,
+            "smbclient -L //10.10.10.161/ -U '<Domain>\\svc-alfresco%s3rvice'"
+        );
+        assert_eq!(rem, vec!["<Domain>".to_string()]);
+    }
+}

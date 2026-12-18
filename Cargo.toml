@@ -1,0 +1,55 @@
+[package]
+name = "pwn-term"
+version = "0.1.0"
+authors = ["Real-Fruit-Snacks"]
+description = "Cross-platform native terminal for the pwn-broker suite"
+license = "MIT"
+repository = "https://github.com/Real-Fruit-Snacks/pwn-term"
+homepage = "https://real-fruit-snacks.github.io/pwn-term/"
+edition = "2021"
+rust-version = "1.85"
+
+[dependencies]
+alacritty_terminal = "0.25"
+portable-pty = "0.9"
+winit = "0.30"
+softbuffer = "0.4"
+fontdue = "0.9"
+fontdb = "0.22"
+arboard = "3"
+clap = { version = "4", features = ["derive"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.8"
+chrono = { version = "0.4", features = ["serde"] }
+dirs = "6"
+regex = "1"
+thiserror = "2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Dwm",
+] }
+
+[target.'cfg(windows)'.build-dependencies]
+winres = "0.1"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+tempfile = "3"
+
+# Optimize pixel & VT dependencies even in dev builds for smooth 60fps rendering.
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.dev]
+opt-level = 1
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+strip = true
