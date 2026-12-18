@@ -164,6 +164,11 @@ impl ColorLevel {
         if !is_tty || no_color || dumb {
             return Self::None;
         }
+        // Inside pwn-term itself, emit ANSI-16 so CLI badges track live Dawn/Steel/Day theme switches
+        // automatically (each theme's ANSI slots carry exact calibrated dark/light brand inks).
+        if std::env::var_os("PWN_TERM").is_some_and(|v| !v.is_empty()) {
+            return Self::Ansi16;
+        }
         let term_program = std::env::var("TERM_PROGRAM")
             .unwrap_or_default()
             .to_ascii_lowercase();

@@ -289,17 +289,20 @@ impl CommandPalette {
         // Respect `self.reveal_secrets` so plaintext credentials never leak into title/preview when masked.
         if let Some(pb_rel) = self.active_playbook.clone() {
             if let Some(pb) = snapshot.playbooks.iter().find(|p| p.rel == pb_rel) {
-                let display_vars = build_auto_vars(
+                let shown_vars = build_auto_vars(
                     snapshot,
                     pane_target,
                     None,
                     default_lport,
                     self.reveal_secrets,
                 );
+                // Always keep masked auto-vars independent of `self.reveal_secrets` so toggling
+                // `Tab` inside `PlaceholderPrompt` never leaks an auto-filled secret in masked mode.
+                let masked_vars = build_auto_vars(snapshot, pane_target, None, default_lport, false);
                 let real_vars = build_auto_vars(snapshot, pane_target, None, default_lport, true);
                 let filter = self.query.trim().to_ascii_lowercase();
                 for cmd in &pb.commands {
-                    let (shown_cmd, _) = fill_placeholders(&cmd.command, &display_vars);
+                    let (shown_cmd, _) = fill_placeholders(&cmd.command, &shown_vars);
                     let (real_cmd, rem) = fill_placeholders(&cmd.command, &real_vars);
                     let search_hay = format!("{} {}", cmd.section, shown_cmd);
                     if let Some(score) = fuzzy_score(&search_hay, &filter) {
@@ -321,7 +324,7 @@ impl CommandPalette {
                             action: PaletteAction::InsertPlaybookCommand {
                                 raw_template: cmd.command.clone(),
                                 real_vars: real_vars.clone(),
-                                display_vars: display_vars.clone(),
+                                display_vars: masked_vars.clone(),
                                 pending: rem,
                                 real_ready: real_cmd,
                             },

@@ -15,19 +15,66 @@ use pwn_term::record::casttext::{
 use pwn_term::terminal::backend::resolve_backend;
 use pwn_term::ui::{self, LaunchOptions};
 
+/// Detect an explicit `--theme day` / `--theme=day` CLI flag before clap finishes parsing,
+/// so early argument parse errors honor Day light-background Truecolor contrast too.
+fn explicit_day_theme_arg() -> bool {
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
+        if arg == "--" {
+            break;
+        }
+        if let Some(val) = arg.strip_prefix("--theme=") {
+            if val.eq_ignore_ascii_case("day") || val.eq_ignore_ascii_case("alabaster-day") {
+                return true;
+            }
+        } else if arg == "--theme" {
+            if let Some(val) = args.next() {
+                if val.eq_ignore_ascii_case("day") || val.eq_ignore_ascii_case("alabaster-day") {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Format clap's multi-line error detail (keeping missing arg names and allowed values)
+/// into a single concise `[x]` error string before `Usage:`.
+fn format_clap_error(err: &clap::Error) -> String {
+    let raw = err.to_string();
+    let mut parts: Vec<String> = Vec::new();
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty()
+            || trimmed.starts_with("Usage:")
+            || trimmed.starts_with("For more information")
+        {
+            if trimmed.starts_with("Usage:") || trimmed.starts_with("For more information") {
+                break;
+            }
+            continue;
+        }
+        let cleaned = trimmed.strip_prefix("error: ").unwrap_or(trimmed);
+        parts.push(cleaned.to_string());
+    }
+    if parts.is_empty() {
+        "invalid arguments".to_string()
+    } else {
+        parts.join(" ")
+    }
+}
+
 fn main() -> ExitCode {
     let mut console = Console::detect();
+    if explicit_day_theme_arg() {
+        console = console.with_light_bg(true);
+    }
     let cli = match Cli::try_parse() {
         Ok(c) => c,
         Err(err) => {
             if err.use_stderr() {
-                let raw = err.to_string();
-                let first = raw
-                    .lines()
-                    .next()
-                    .unwrap_or("invalid arguments")
-                    .trim_start_matches("error: ");
-                console.fail(&format!("{first} — run `pwn-term --help` for usage"));
+                let msg = format_clap_error(&err);
+                console.fail(&format!("{msg} — run `pwn-term --help` for usage"));
                 return ExitCode::from(2);
             }
             let _ = err.print();
@@ -50,9 +97,7 @@ fn main() -> ExitCode {
 
     if let Some(theme) = cli.theme {
         config.theme = theme.into();
-    }
-    if !config.theme.is_dark() {
-        console = console.with_light_bg(true);
+        console = console.with_light_bg(!config.theme.is_dark());
     }
     if cli.no_highlight {
         config.highlight.enabled = false;
@@ -276,12 +321,18 @@ fn run_subcommand(
         Command::Config { init } => {
             if init {
                 if config_path.exists() {
-                    console.info(&format!("config already exists at {}", config_path.display()));
+                    eprintln!(
+                        "{}",
+                        console.fmt_info(&format!("config already exists at {}", config_path.display()))
+                    );
                 } else if let Err(err) = config.save_starter(config_path) {
                     console.fail(&format!("{err}"));
                     return ExitCode::from(1);
                 } else {
-                    console.ok(&format!("wrote starter config to {}", config_path.display()));
+                    eprintln!(
+                        "{}",
+                        console.fmt_ok(&format!("wrote starter config to {}", config_path.display()))
+                    );
                 }
             }
             println!("# config path: {}", config_path.display());

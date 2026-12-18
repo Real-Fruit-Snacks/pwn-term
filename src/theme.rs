@@ -245,10 +245,10 @@ impl Palette {
             chrome_surface: Rgb::from_hex(0x111117),
             chrome_elevated: Rgb::from_hex(0x17171F),
             border: Rgb::from_hex(0x252630),
-            control_border: Rgb::from_hex(0x5A5E70),
+            control_border: Rgb::from_hex(0x676C80),
             border_active: Rgb::from_hex(0xF06E2B),
             badge_bg: Rgb::from_hex(0x0E0E13),
-            badge_border: Rgb::from_hex(0x5A5E70),
+            badge_border: Rgb::from_hex(0x676C80),
 
             steel_fill: Rgb::from_hex(0x18496B),
             steel_ink: Rgb::from_hex(0x74B8E8),

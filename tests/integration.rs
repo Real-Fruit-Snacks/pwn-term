@@ -1482,6 +1482,31 @@ fn ui_responsive_tabs_inverse_contrast_secret_masking_and_day_cli() {
     assert!(bad_err.contains("[x]"), "expected branded [x] error: {bad_err}");
     assert!(bad_err.contains("pwn-term --help"), "expected recovery hint: {bad_err}");
 
+    // Missing required argument preserves `<CAST>` detail in branded `[x]` error (no truncated dangling colon).
+    let missing_cast = std::process::Command::new(exe)
+        .arg("cast-text")
+        .env("NO_COLOR", "1")
+        .output()
+        .unwrap();
+    assert_eq!(missing_cast.status.code(), Some(2));
+    let missing_err = String::from_utf8_lossy(&missing_cast.stderr);
+    assert!(missing_err.contains("[x]"), "expected branded [x]: {missing_err}");
+    assert!(missing_err.contains("<CAST>"), "missing arg detail dropped: {missing_err}");
+
+    // `--help` wraps cleanly at <= 94 columns thanks to clap `wrap_help` + `term_width(92)`.
+    let help_out = std::process::Command::new(exe)
+        .arg("--help")
+        .env("NO_COLOR", "1")
+        .output()
+        .unwrap();
+    assert!(help_out.status.success());
+    let help_str = String::from_utf8_lossy(&help_out.stdout);
+    let max_help_col = help_str.lines().map(|l| l.chars().count()).max().unwrap_or(0);
+    assert!(
+        max_help_col <= 94,
+        "expected wrapped help <= 94 cols, got {max_help_col}:\n{help_str}"
+    );
+
     let cfg_out = std::process::Command::new(exe)
         .arg("config")
         .env("NO_COLOR", "1")
@@ -1527,6 +1552,70 @@ fn ui_responsive_tabs_inverse_contrast_secret_masking_and_day_cli() {
     let final_cmd = prompt.commit_current().expect("final command");
     assert!(final_cmd.contains("'S3cretP@ss'"));
     assert!(final_cmd.contains("'SYSVOL'"));
+
+    // 3b. Opening a playbook while `reveal_secrets = true` must still keep masked `display_vars`
+    // inside `InsertPlaybookCommand` so toggling `Tab` inside `PlaceholderPrompt` never leaks `<Pass>`.
+    let mut revealed_snap = BrokerSnapshot::default();
+    revealed_snap.creds.push(pwn_term::broker::model::CredInfo {
+        n: 1,
+        username: "svc".into(),
+        domain: "htb.local".into(),
+        secret: "AutofillSecret99".into(),
+        kind: "password".into(),
+        found_on: "dc01".into(),
+        works_on: vec![],
+        note: String::new(),
+    });
+    revealed_snap.playbooks.push(pwn_term::broker::model::PlaybookEntry {
+        name: "demo".into(),
+        rel: "demo.md".into(),
+        title: "Demo".into(),
+        package: "test".into(),
+        file_host: PathBuf::from("demo.md"),
+        placeholders: vec!["<Pass>".into(), "<Token>".into()],
+        body_lines: vec![],
+        commands: vec![pwn_term::broker::model::PlaybookCommand {
+            section: "Auth".into(),
+            command: "tool -p '<Pass>' -t '<Token>'".into(),
+        }],
+    });
+    let mut rev_pal = CommandPalette {
+        open: true,
+        active_playbook: Some("demo.md".into()),
+        reveal_secrets: true,
+        ..Default::default()
+    };
+    rev_pal.rebuild(&revealed_snap, None, false, true, 4444);
+    let item = rev_pal.items.first().expect("playbook command row");
+    if let pwn_term::ui::palette::PaletteAction::InsertPlaybookCommand {
+        raw_template,
+        real_vars,
+        display_vars,
+        pending,
+        ..
+    } = &item.action
+    {
+        let p = PlaceholderPrompt {
+            raw_template: raw_template.clone(),
+            real_vars: real_vars.clone(),
+            display_vars: display_vars.clone(),
+            pending: pending.clone(),
+            index: 0,
+            values: BTreeMap::new(),
+            current_input: "TypedTok77".into(),
+        };
+        let pv_masked = p.preview_with_reveal(false);
+        assert!(
+            !pv_masked.contains("AutofillSecret99"),
+            "autofilled secret leaked after toggling masked: {pv_masked}"
+        );
+        assert!(
+            !pv_masked.contains("TypedTok77"),
+            "typed token leaked while masked: {pv_masked}"
+        );
+    } else {
+        panic!("expected InsertPlaybookCommand");
+    }
 
     // 4. Inverse-video cell must NOT receive incompatible semantic highlight fg/bg colors.
     let dawn = Palette::cyclorama_dawn();
@@ -1626,6 +1715,38 @@ fn ui_responsive_tabs_inverse_contrast_secret_masking_and_day_cli() {
     );
     assert!(hit800.new_tab_btn.is_some());
 
+    // At minimum 480px width with 4 tabs (4th active), active tab AND overflow pill AND `+` MUST fit!
+    let mut buf480 = vec![0u32; 480 * 420];
+    let hit480 = render_frame(
+        &mut buf480,
+        480,
+        420,
+        &dawn,
+        &mut fonts,
+        metrics,
+        &four_tabs,
+        3,
+        &four_panes,
+        &BrokerSnapshot::default(),
+        &mut hl,
+        &CommandPalette::default(),
+        &SearchState::default(),
+        None,
+        true,
+        8,
+        1.0,
+    );
+    assert!(
+        hit480.tabs.iter().any(|&(idx, _)| idx == 3),
+        "active 4th tab must stay visible at 480px minimum width: {:?}",
+        hit480.tabs
+    );
+    assert!(
+        hit480.tab_overflow_btn.is_some(),
+        "overflow indicator must remain visible at 480px minimum width"
+    );
+    assert!(hit480.new_tab_btn.is_some());
+
     // With 8 tabs at 800px, active tab 6 must stay visible and overflow button must appear.
     for i in 4..8u64 {
         let p = Pane::new_headless(
@@ -1695,6 +1816,7 @@ fn ui_responsive_tabs_inverse_contrast_secret_masking_and_day_cli() {
         open: true,
         query: "10.10.10.161".into(),
         match_count: 0,
+        active_match: 0,
     };
     let mut sbuf = vec![0u32; 960 * 360];
     let shit = render_frame(

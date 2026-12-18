@@ -1135,26 +1135,56 @@ impl PwnTermApp {
     fn handle_search_key(&mut self, event: &KeyEvent) -> bool {
         let ctrl = self.modifiers.control_key();
         let alt = self.modifiers.alt_key();
+        let shift = self.modifiers.shift_key();
         match &event.logical_key {
             Key::Named(NamedKey::Escape) => {
                 self.search.open = false;
                 self.search.query.clear();
+                self.search.active_match = 0;
                 self.request_redraw();
                 true
             }
             Key::Named(NamedKey::Backspace) => {
                 self.search.query.pop();
+                self.search.active_match = 0;
                 self.request_redraw();
                 true
             }
             Key::Named(NamedKey::Space) => {
                 self.search.query.push(' ');
+                self.search.active_match = 0;
                 self.request_redraw();
                 true
             }
             Key::Named(NamedKey::Enter) => {
-                self.search.open = false;
+                let total = self.hit_map.search_matches;
+                if total > 0 {
+                    if shift {
+                        self.search.active_match =
+                            (self.search.active_match + total - 1) % total;
+                    } else {
+                        self.search.active_match = (self.search.active_match + 1) % total;
+                    }
+                } else {
+                    self.search.open = false;
+                }
                 self.request_redraw();
+                true
+            }
+            Key::Named(NamedKey::ArrowDown) => {
+                let total = self.hit_map.search_matches;
+                if total > 0 {
+                    self.search.active_match = (self.search.active_match + 1) % total;
+                    self.request_redraw();
+                }
+                true
+            }
+            Key::Named(NamedKey::ArrowUp) => {
+                let total = self.hit_map.search_matches;
+                if total > 0 {
+                    self.search.active_match = (self.search.active_match + total - 1) % total;
+                    self.request_redraw();
+                }
                 true
             }
             Key::Character(c) if ctrl && !alt && c.eq_ignore_ascii_case("v") => {
@@ -1162,6 +1192,7 @@ impl PwnTermApp {
                     for ch in txt.chars().filter(|ch| !ch.is_control()) {
                         self.search.query.push(ch);
                     }
+                    self.search.active_match = 0;
                     self.request_redraw();
                 }
                 true
@@ -1173,6 +1204,7 @@ impl PwnTermApp {
                         for ch in txt.chars().filter(|c| !c.is_control()) {
                             self.search.query.push(ch);
                         }
+                        self.search.active_match = 0;
                         self.request_redraw();
                     }
                 }

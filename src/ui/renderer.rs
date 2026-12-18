@@ -79,6 +79,7 @@ pub struct SearchState {
     pub open: bool,
     pub query: String,
     pub match_count: usize,
+    pub active_match: usize,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -147,7 +148,7 @@ pub fn render_frame(
     };
 
     let mut active_search_matches = 0usize;
-    let mut any_pane_header = false;
+    let mut focused_pane_grid: Option<Rect> = None;
     if let Some(tab) = tabs.get(active_tab) {
         let div_px = scaled_u32(1, scale).max(1);
         let layout_rects = tab.layout(ws_rect, div_px);
@@ -171,7 +172,6 @@ pub fn render_frame(
                     || pane.target_tag.is_some()
                     || pane.recorder.is_recording()
                     || tab.zoomed;
-                any_pane_header |= show_header;
                 let (info, pane_matches) = render_pane(
                     &mut canvas,
                     fonts,
@@ -190,11 +190,13 @@ pub fn render_frame(
                     } else {
                         None
                     },
+                    search.active_match,
                     pad_scaled,
                     scale,
                 );
                 if is_active_pane {
                     active_search_matches = pane_matches;
+                    focused_pane_grid = Some(info.grid_rect);
                 }
                 hit.panes.push(info);
             }
@@ -219,21 +221,16 @@ pub fn render_frame(
         scale,
     );
 
-    // 4. Floating Search Bar (Ctrl+Shift+F) — positioned cleanly below pane headers
+    // 4. Floating Search Bar (Ctrl+Shift+F) — anchored cleanly inside the focused pane's grid
+    // (snapped to the top row edge below any pane header so it never floats over a sibling pane).
     if search.open {
-        let search_y = ws_top
-            + if any_pane_header {
-                scaled_u32(PANE_HEADER_H, scale)
-            } else {
-                0
-            }
-            + scaled_u32(8, scale);
+        let anchor = focused_pane_grid.unwrap_or(ws_rect);
         render_search_bar(
             &mut canvas,
             fonts,
             palette,
             width,
-            search_y,
+            anchor,
             search,
             active_search_matches,
             scale,
@@ -286,8 +283,19 @@ fn render_tab_bar(
     let tab_gap = scaled_i32(4, scale);
     let ctrl_r = scaled_i32(4, scale).clamp(4, 8);
 
-    // Right-side controls first so we know max_x for tabs
-    let theme_lbl = palette.kind.label();
+    let logical_w = (canvas.width as f64 / scale.clamp(1.0, 4.0)).round() as u32;
+
+    // Right-side controls first so we know max_x for tabs (compact labels below 580px so
+    // narrow 480px windows keep full room for active tab + overflow indicator + `+` button).
+    let theme_lbl = if logical_w >= 580 {
+        palette.kind.label()
+    } else {
+        match palette.kind {
+            crate::theme::ThemeKind::CycloramaDawn => "Dawn",
+            crate::theme::ThemeKind::CycloramaSteel => "Steel",
+            crate::theme::ThemeKind::AlabasterDay => "Day",
+        }
+    };
     let theme_icon = if palette.kind.is_dark() {
         IconKind::Moon
     } else {
@@ -329,8 +337,9 @@ fn render_tab_bar(
     } else {
         IconKind::EyeOff
     };
+    let hl_tag = if logical_w >= 580 { "[hl]" } else { "" };
     let hl_lbl = if hl_enabled { "ON" } else { "OFF" };
-    let hl_w = measure_icon_badge(fonts, Some(hl_icon), "[hl]", hl_lbl, small_sz, scale);
+    let hl_w = measure_icon_badge(fonts, Some(hl_icon), hl_tag, hl_lbl, small_sz, scale);
     let hl_x = theme_x - hl_w - scaled_i32(6, scale);
     canvas.draw_icon_token_badge(
         fonts,
@@ -338,7 +347,7 @@ fn render_tab_bar(
         hl_x,
         badge_y,
         badge_h,
-        "[hl]",
+        hl_tag,
         if hl_enabled {
             palette.ok_ink
         } else {
@@ -364,7 +373,7 @@ fn render_tab_bar(
         h: tab_bar_h,
     });
 
-    let plus_w = scaled_i32(32, scale);
+    let plus_w = scaled_i32(34, scale);
     let tabs_max_x = (hl_x - scaled_i32(6, scale) - plus_w - tab_gap).max(scaled_i32(140, scale));
 
     // `[dwg] rfs-06` Product Tile + `Big Shoulders Stencil` `PWN-TERM` header lockup
@@ -400,12 +409,16 @@ fn render_tab_bar(
     }
     x = div_x + scaled_i32(10, scale);
 
-    // Compute visible tab window so the active tab is ALWAYS visible even at narrow widths,
-    // with a clickable `+{hidden}` overflow pill whenever tabs exceed the horizontal budget.
+    // Compute visible tab window so the active tab AND clickable `n/total` overflow indicator
+    // BOTH fit cleanly even at the 480px minimum window width.
     let total_tabs = tabs.len();
     let avail = (tabs_max_x - x).max(0);
     let min_tab_w = scaled_i32(84, scale);
+    let narrow_min_tab_w = scaled_i32(48, scale);
     let max_tab_cap = scaled_i32(220, scale);
+    let active = active_tab.min(total_tabs.saturating_sub(1));
+    let ov_lbl = format!("{}/{}", active + 1, total_tabs.max(1));
+    let ov_w = measure_icon_badge(fonts, None, &ov_lbl, "", small_sz, scale);
 
     let (start_idx, end_idx, hidden_count, strip_avail) = if total_tabs == 0 {
         (0, 0, 0, avail)
@@ -415,12 +428,10 @@ fn render_tab_bar(
         if min_all <= avail {
             (0, total_tabs, 0, avail)
         } else {
-            let reserve_lbl = format!("+{total_tabs}");
-            let reserve_w = measure_icon_badge(fonts, None, &reserve_lbl, "", small_sz, scale);
-            let inner_avail = (avail - reserve_w - tab_gap).max(min_tab_w.min(avail));
+            // Strictly reserve room for the `active/total` cycle pill so narrow 480-520px widths never eat it.
+            let inner_avail = (avail - ov_w - tab_gap).max(narrow_min_tab_w.min(avail));
             let slots = (((inner_avail + tab_gap) / (min_tab_w + tab_gap)).max(1) as usize)
                 .min(total_tabs);
-            let active = active_tab.min(total_tabs - 1);
             let half = slots / 2;
             let mut start = active.saturating_sub(half);
             if start + slots > total_tabs {
@@ -436,14 +447,15 @@ fn render_tab_bar(
     let per_tab_budget = if vis_count == 0 {
         max_tab_cap
     } else {
-        ((strip_avail - tab_gap * (vis_count.saturating_sub(1) as i32)) / (vis_count as i32))
-            .clamp(min_tab_w.min(strip_avail).max(scaled_i32(48, scale)), max_tab_cap)
+        let raw_per = (strip_avail - tab_gap * (vis_count.saturating_sub(1) as i32))
+            / (vis_count as i32);
+        raw_per.clamp(narrow_min_tab_w.min(strip_avail), max_tab_cap)
     };
     let tabs_end_x = x + strip_avail;
 
     for (idx, tab) in tabs.iter().enumerate().take(end_idx).skip(start_idx) {
         let rem_w = tabs_end_x - x;
-        if rem_w < scaled_i32(48, scale) {
+        if rem_w < narrow_min_tab_w {
             break;
         }
         let is_active = idx == active_tab;
@@ -538,14 +550,18 @@ fn render_tab_bar(
             );
             text_x = rec_end + scaled_i32(6, scale);
         }
+        let title_face = if is_active {
+            FontFace::UiBold
+        } else {
+            FontFace::UiRegular
+        };
+        let title_max_x = x + tab_w - scaled_i32(8, scale);
+        let title_shown =
+            truncate_with_ellipsis(fonts, title_face, &label, font_sz, (title_max_x - text_x).max(0));
         canvas.draw_text(
             fonts,
-            if is_active {
-                FontFace::UiBold
-            } else {
-                FontFace::UiRegular
-            },
-            &label,
+            title_face,
+            &title_shown,
             text_x,
             base_y,
             font_sz,
@@ -554,7 +570,7 @@ fn render_tab_bar(
             } else {
                 palette.fg_dim
             },
-            x + tab_w - scaled_i32(8, scale),
+            title_max_x,
         );
 
         hit.tabs.push((
@@ -569,36 +585,32 @@ fn render_tab_bar(
         x += tab_w + tab_gap;
     }
 
-    // Clickable `+{hidden}` overflow cycle pill when narrow windows hide tabs
-    if hidden_count > 0 {
-        let ov_lbl = format!("+{hidden_count}");
-        let ov_w = measure_icon_badge(fonts, None, &ov_lbl, "", small_sz, scale);
-        if x + ov_w <= hl_x - scaled_i32(6, scale) - plus_w - tab_gap {
-            canvas.draw_icon_token_badge(
-                fonts,
-                None,
-                x,
-                badge_y,
-                badge_h,
-                &ov_lbl,
-                palette.steel_ink,
-                "",
-                palette.fg,
-                None,
-                None,
-                palette,
-                small_sz,
-                scale,
-                x + ov_w,
-            );
-            hit.tab_overflow_btn = Some(Rect {
-                x: x.max(0) as u32,
-                y: 0,
-                w: ov_w.max(0) as u32,
-                h: tab_bar_h,
-            });
-            x += ov_w + tab_gap;
-        }
+    // Clickable `active/total` overflow cycle pill when narrow windows hide tabs
+    if hidden_count > 0 && x + ov_w <= hl_x - scaled_i32(6, scale) - plus_w - tab_gap {
+        canvas.draw_icon_token_badge(
+            fonts,
+            None,
+            x,
+            badge_y,
+            badge_h,
+            &ov_lbl,
+            palette.steel_ink,
+            "",
+            palette.fg,
+            None,
+            None,
+            palette,
+            small_sz,
+            scale,
+            x + ov_w,
+        );
+        hit.tab_overflow_btn = Some(Rect {
+            x: x.max(0) as u32,
+            y: 0,
+            w: ov_w.max(0) as u32,
+            h: tab_bar_h,
+        });
+        x += ov_w + tab_gap;
     }
 
     // New tab `+` button (canonical Precision Silkscreen `plus` icon, full-bar hit height)
@@ -678,6 +690,7 @@ fn render_pane(
     snapshot: &BrokerSnapshot,
     highlighter: &mut SemanticHighlighter,
     search_needle: Option<&str>,
+    search_active_idx: usize,
     padding_px: u32,
     scale: f64,
 ) -> (PaneRenderInfo, usize) {
@@ -982,23 +995,34 @@ fn render_pane(
         }
     }
 
+    // Precompute search matches across all visible rows so `active_match` wraps cleanly.
+    let mut row_search_ranges: Vec<Vec<(usize, usize)>> = Vec::with_capacity(row_cells.len());
     let mut total_search_matches = 0usize;
+    for (ref row_text, ref col_by_byte) in &row_texts {
+        let ranges = search_lower
+            .as_deref()
+            .map(|needle| find_search_cols(row_text, col_by_byte, needle))
+            .unwrap_or_default();
+        total_search_matches += ranges.len();
+        row_search_ranges.push(ranges);
+    }
+    let focused_match = if total_search_matches > 0 {
+        Some(search_active_idx % total_search_matches)
+    } else {
+        None
+    };
+
+    let mut seen_matches = 0usize;
     for (row_idx, cells) in row_cells.iter().enumerate() {
         let py = grid_rect.y as i32 + (row_idx as i32 * metrics.cell_h as i32);
+        let search_ranges = &row_search_ranges[row_idx];
+        let row_match_base = seen_matches;
+        seen_matches += search_ranges.len();
         if py >= (outer.y + outer.h) as i32 {
             continue;
         }
 
-        let (ref row_text, ref col_by_byte) = row_texts[row_idx];
         let spans = &row_highlights[row_idx];
-
-        // Optional search matches on this row
-        let row_match_base = total_search_matches;
-        let search_ranges = search_lower
-            .as_deref()
-            .map(|needle| find_search_cols(row_text, col_by_byte, needle))
-            .unwrap_or_default();
-        total_search_matches += search_ranges.len();
 
         // Draw cells
         let mut span_cursor = 0usize;
@@ -1065,7 +1089,7 @@ fn render_pane(
             }
 
             if let Some(hit_idx) = search_hit_idx {
-                if hit_idx == 0 {
+                if Some(hit_idx) == focused_match {
                     bg = palette.search_focus_bg;
                     fg = palette.search_focus_fg;
                 } else {
@@ -1674,15 +1698,20 @@ fn render_search_bar(
     fonts: &mut FontAtlas,
     palette: &Palette,
     width: u32,
-    y: u32,
+    anchor: Rect,
     search: &SearchState,
     match_count: usize,
     scale: f64,
 ) {
-    let bw = scaled_i32(340, scale).min(width as i32 - scaled_i32(24, scale));
+    let margin = scaled_i32(8, scale);
+    let max_in_pane = (anchor.w as i32 - margin * 2).max(scaled_i32(200, scale));
+    let bw = scaled_i32(340, scale)
+        .min(max_in_pane)
+        .min((width as i32 - margin * 2).max(scaled_i32(160, scale)));
     let bh = scaled_i32(32, scale);
-    let bx = width as i32 - bw - scaled_i32(14, scale);
-    let by = y as i32;
+    let bx = (anchor.x as i32 + anchor.w as i32 - bw - margin)
+        .clamp(margin, (width as i32 - bw - margin).max(margin));
+    let by = anchor.y as i32;
     let r = scaled_i32(4, scale).clamp(4, 8);
     let caret_w = scaled_i32(2, scale).max(2);
     canvas.fill_rounded_rect(
@@ -1720,8 +1749,10 @@ fn render_search_bar(
     );
     let count_lbl = if search.query.is_empty() {
         String::new()
+    } else if match_count > 0 {
+        format!("[{}/{}]", (search.active_match % match_count) + 1, match_count)
     } else {
-        format!("[{match_count}]")
+        "[0]".to_string()
     };
     let count_w = if count_lbl.is_empty() {
         0
@@ -2002,7 +2033,11 @@ fn render_palette_modal(
                 "Preview — Enter: confirm · Esc: cancel"
             }
         } else if is_secret {
-            "Enter: confirm · Tab: mask · Esc: cancel"
+            if modal.reveal_secrets {
+                "Enter: confirm · Tab: mask · Esc: cancel"
+            } else {
+                "Enter: confirm · Tab: reveal · Esc: cancel"
+            }
         } else {
             "Enter: confirm · Esc: cancel"
         };
@@ -2357,6 +2392,37 @@ fn render_palette_modal(
         }
     }
     max_rows
+}
+
+/// Truncate `text` at a clean character boundary with `…` when wider than `max_w`.
+fn truncate_with_ellipsis(
+    fonts: &mut FontAtlas,
+    face: FontFace,
+    text: &str,
+    size: f32,
+    max_w: i32,
+) -> String {
+    if text.is_empty() || max_w <= 0 {
+        return String::new();
+    }
+    if (fonts.measure_text(face, text, size) as i32) <= max_w {
+        return text.to_string();
+    }
+    let ellipsis_w = fonts.measure_text(face, "…", size) as i32;
+    let budget = (max_w - ellipsis_w).max(0);
+    let mut fit_end = 0usize;
+    for (idx, ch) in text.char_indices() {
+        let next_end = idx + ch.len_utf8();
+        if (fonts.measure_text(face, &text[..next_end], size) as i32) > budget {
+            break;
+        }
+        fit_end = next_end;
+    }
+    let mut out = text[..fit_end].trim_end().to_string();
+    if !out.is_empty() || ellipsis_w <= max_w {
+        out.push('…');
+    }
+    out
 }
 
 /// Return the longest trailing UTF-8 slice of `text` whose rendered width fits within `max_w`.
