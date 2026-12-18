@@ -45,16 +45,24 @@ pub struct TranscriptJob {
 
 impl TranscriptJob {
     pub fn run(self) -> Result<PathBuf, String> {
-        casttext::write_text_copy(&self.cast_path, &self.box_name, &self.box_id, &self.target)
-            .map_err(|e| e.to_string())
+        // Automatic recording teardown must never overwrite an existing `.txt` document.
+        casttext::write_text_copy_exclusive(
+            &self.cast_path,
+            &self.box_name,
+            &self.box_id,
+            &self.target,
+        )
+        .map_err(|e| e.to_string())
     }
 }
+
+type StashedRecording = (FinishedRecording, Option<TranscriptJob>);
 
 /// Shared recording handle tapped directly by a pane's PTY reader thread.
 #[derive(Clone, Default)]
 pub struct RecorderTap {
     inner: Arc<Mutex<Option<ActiveRecorder>>>,
-    last_finished: Arc<Mutex<Option<FinishedRecording>>>,
+    last_finished: Arc<Mutex<Option<StashedRecording>>>,
 }
 
 struct ActiveRecorder {
@@ -136,24 +144,35 @@ impl RecorderTap {
                             .to_string()
                     })?;
                 validate_target_name(&raw_tgt)?;
+                let canon_box = fs::canonicalize(&box_info.folder_host).map_err(|e| {
+                    format!(
+                        "could not resolve box directory {}: {e}",
+                        box_info.folder_host.display()
+                    )
+                })?;
                 let targets_root = box_info.folder_host.join("targets");
                 let target_dir = targets_root.join(&raw_tgt);
-                // Refuse symlinked target or recordings directories to prevent escaping the box.
-                if let Ok(meta) = fs::symlink_metadata(&target_dir) {
-                    if meta.file_type().is_symlink() {
-                        return Err(format!(
-                            "refusing to record into symlinked target directory {}",
-                            target_dir.display()
-                        ));
-                    }
-                }
                 let folder = target_dir.join("recordings");
-                if let Ok(meta) = fs::symlink_metadata(&folder) {
-                    if meta.file_type().is_symlink() {
-                        return Err(format!(
-                            "refusing to record into symlinked recordings directory {}",
-                            folder.display()
-                        ));
+                // Refuse any symlink or Windows NTFS junction at targets/, targets/<t>/, or recordings/
+                // BEFORE creating any directories so nothing can ever escape `box_info.folder_host`.
+                for ancestor in [&targets_root, &target_dir, &folder] {
+                    if let Ok(meta) = fs::symlink_metadata(ancestor) {
+                        if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+                            return Err(format!(
+                                "refusing to record through symlink or non-directory {}",
+                                ancestor.display()
+                            ));
+                        }
+                        let canon = fs::canonicalize(ancestor).map_err(|e| {
+                            format!("could not canonicalize {}: {e}", ancestor.display())
+                        })?;
+                        if !canon.starts_with(&canon_box) {
+                            return Err(format!(
+                                "recording path {} escapes box root {}",
+                                ancestor.display(),
+                                canon_box.display()
+                            ));
+                        }
                     }
                 }
                 (
@@ -178,18 +197,26 @@ impl RecorderTap {
         fs::create_dir_all(&rec_folder)
             .map_err(|e| format!("could not create {}: {e}", rec_folder.display()))?;
 
-        // Verify canonical containment inside box targets/ after creation.
+        // Verify canonical containment inside the box root after creation as defense-in-depth.
         if let Some(box_info) = &snapshot.active_box {
-            if let (Ok(canon_root), Ok(canon_rec)) = (
-                fs::canonicalize(box_info.folder_host.join("targets")),
-                fs::canonicalize(&rec_folder),
-            ) {
-                if !canon_rec.starts_with(&canon_root) {
-                    return Err(format!(
-                        "recordings directory {} escapes box targets root",
-                        rec_folder.display()
-                    ));
-                }
+            let canon_box = fs::canonicalize(&box_info.folder_host).map_err(|e| {
+                format!(
+                    "could not canonicalize box root {}: {e}",
+                    box_info.folder_host.display()
+                )
+            })?;
+            let canon_rec = fs::canonicalize(&rec_folder).map_err(|e| {
+                format!(
+                    "could not canonicalize recordings directory {}: {e}",
+                    rec_folder.display()
+                )
+            })?;
+            if !canon_rec.starts_with(&canon_box) {
+                return Err(format!(
+                    "recordings directory {} escapes box root {}",
+                    rec_folder.display(),
+                    canon_box.display()
+                ));
             }
         }
 
@@ -317,6 +344,14 @@ impl RecorderTap {
         Some((done, job))
     }
 
+    /// Stop recording, flush `.cast`, remove `recstate` marker, and stash `(done, job)` so
+    /// deferred callers joining the reader thread can run `.txt` conversion off the UI thread.
+    pub fn stop_cast_only_and_stash(&self) -> Option<(FinishedRecording, Option<TranscriptJob>)> {
+        let pair = self.stop_cast_only()?;
+        *self.last_finished.lock().unwrap() = Some(pair.clone());
+        Some(pair)
+    }
+
     /// Stop recording, remove `recstate` marker, and synchronously render the `.txt` transcript copy.
     pub fn stop(&self) -> Option<FinishedRecording> {
         let (mut done, job) = self.stop_cast_only()?;
@@ -332,13 +367,31 @@ impl RecorderTap {
                 }
             }
         }
-        *self.last_finished.lock().unwrap() = Some(done.clone());
+        *self.last_finished.lock().unwrap() = Some((done.clone(), None));
         Some(done)
     }
 
-    /// Take a previously finished recording (e.g. finalized by the background PTY reader thread on EOF).
-    pub fn take_last_finished(&self) -> Option<FinishedRecording> {
+    /// Take a previously finished recording (and any deferred transcript job) finalized on EOF.
+    pub fn take_last_finished_deferred(&self) -> Option<(FinishedRecording, Option<TranscriptJob>)> {
         self.last_finished.lock().unwrap().take()
+    }
+
+    /// Take a previously finished recording, synchronously running any stashed transcript job.
+    pub fn take_last_finished(&self) -> Option<FinishedRecording> {
+        let (mut done, job) = self.take_last_finished_deferred()?;
+        if let Some(job) = job {
+            match job.run() {
+                Ok(p) => done.text_path = Some(p),
+                Err(err) => {
+                    let msg = format!("transcript failed: {err}");
+                    done.warning = Some(match done.warning.take() {
+                        Some(prev) => format!("{prev}; {msg}"),
+                        None => msg,
+                    });
+                }
+            }
+        }
+        Some(done)
     }
 }
 

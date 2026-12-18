@@ -57,11 +57,14 @@ impl CastWriter {
                 continue;
             }
             let candidate = folder.join(format!("{name}.cast"));
-            match OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&candidate)
+            let mut opts = OpenOptions::new();
+            opts.write(true).create_new(true);
+            #[cfg(unix)]
             {
+                use std::os::unix::fs::OpenOptionsExt;
+                opts.mode(0o600);
+            }
+            match opts.open(&candidate) {
                 Ok(file) => return Self::init_file(candidate, file, cols, rows, title, started_at),
                 Err(err) if err.kind() == ErrorKind::AlreadyExists => continue,
                 Err(err) => return Err(err),

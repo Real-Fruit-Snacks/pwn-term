@@ -256,9 +256,10 @@ fn resolve_open_box(paths: &BrokerPaths) -> Option<(PathBuf, String)> {
                     pid.is_some_and(pid_alive_local)
                 };
                 if alive {
-                    let host = paths.posix_to_host(folder_posix);
-                    if host.join("box.toml").is_file() {
-                        return Some((host, folder_posix.to_string()));
+                    if let Some(host) = paths.try_posix_to_host(folder_posix) {
+                        if host.join("box.toml").is_file() {
+                            return Some((host, folder_posix.to_string()));
+                        }
                     }
                 } else if cfg!(unix) {
                     // Stale open.toml with a dead broker process on local Linux: do not fall back
@@ -272,9 +273,10 @@ fn resolve_open_box(paths: &BrokerPaths) -> Option<(PathBuf, String)> {
     // Secondary fallback: `run/box` file (first line is box folder).
     if let Ok(text) = fs::read_to_string(paths.run_box()) {
         if let Some(first) = text.lines().next().map(str::trim).filter(|s| !s.is_empty()) {
-            let host = paths.posix_to_host(first);
-            if host.join("box.toml").is_file() {
-                return Some((host, first.to_string()));
+            if let Some(host) = paths.try_posix_to_host(first) {
+                if host.join("box.toml").is_file() {
+                    return Some((host, first.to_string()));
+                }
             }
         }
     }
@@ -616,7 +618,7 @@ fn load_serve(paths: &BrokerPaths) -> Option<ServeStatus> {
     let port = raw_port as u16;
     let secret = val.get("secret")?.as_str()?.to_string();
     let folder_posix = val.get("folder")?.as_str()?.to_string();
-    let target_upload_host = paths.posix_to_host(&folder_posix);
+    let target_upload_host = paths.try_posix_to_host(&folder_posix)?;
     let offered = serve::offered_files(
         &target_upload_host,
         &paths.upload_tools_dir(),

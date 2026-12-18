@@ -223,36 +223,48 @@ impl BrokerPaths {
         self.home.join("active")
     }
 
-    /// Translate a POSIX path stored inside `pwn-broker` TOML/marker files
+    /// Safely translate a POSIX path stored inside `pwn-broker` TOML/marker files
     /// (e.g. `/home/kali/pwn-broker/active/2026-11-14_htb_forest`) into a host path.
     ///
-    /// Rejects Windows drive prefixes, backslashes, and `..` escapes out of the WSL share root.
-    pub fn posix_to_host(&self, posix: &str) -> PathBuf {
+    /// When WSL bridging is active, requires an absolute POSIX path (`/...`) with no backslashes,
+    /// colons, or NUL bytes, normalizing `..` strictly inside `\\wsl.localhost\<distro>`. Returns
+    /// `None` for any path that would escape WSL (such as Windows drive paths or remote UNC shares).
+    pub fn try_posix_to_host(&self, posix: &str) -> Option<PathBuf> {
         if let Some(distro) = &self.wsl_distro {
             let safe_distro = sanitize_distro(distro);
-            if let Some(rel) = posix.strip_prefix('/') {
-                let mut clean_segs: Vec<&str> = Vec::new();
-                for seg in rel.split('/') {
-                    if seg.is_empty() || seg == "." {
-                        continue;
-                    }
-                    if seg == ".." {
-                        clean_segs.pop();
-                        continue;
-                    }
-                    // Never allow backslashes, drive colons, or NUL inside a POSIX segment
-                    // (on Windows `PathBuf::push("C:\\Windows")` would replace the UNC root!).
-                    if seg.contains('\\') || seg.contains(':') || seg.contains('\0') {
-                        return PathBuf::from(format!(r"\\wsl.localhost\{safe_distro}"));
-                    }
-                    clean_segs.push(seg);
+            let rel = posix.strip_prefix('/')?;
+            let mut clean_segs: Vec<&str> = Vec::new();
+            for seg in rel.split('/') {
+                if seg.is_empty() || seg == "." {
+                    continue;
                 }
-                let mut out = PathBuf::from(format!(r"\\wsl.localhost\{safe_distro}"));
-                for seg in clean_segs {
-                    out.push(seg);
+                if seg == ".." {
+                    clean_segs.pop();
+                    continue;
                 }
-                return out;
+                if seg.contains('\\') || seg.contains(':') || seg.contains('\0') {
+                    return None;
+                }
+                clean_segs.push(seg);
             }
+            let mut out = PathBuf::from(format!(r"\\wsl.localhost\{safe_distro}"));
+            for seg in clean_segs {
+                out.push(seg);
+            }
+            return Some(out);
+        }
+        Some(PathBuf::from(posix))
+    }
+
+    /// Confined fallback wrapper over [`Self::try_posix_to_host`]: when WSL bridging is active,
+    /// invalid or non-POSIX paths remain confined to the distro root and never fall through to
+    /// raw Windows drive or UNC paths.
+    pub fn posix_to_host(&self, posix: &str) -> PathBuf {
+        if let Some(p) = self.try_posix_to_host(posix) {
+            return p;
+        }
+        if let Some(distro) = &self.wsl_distro {
+            return PathBuf::from(format!(r"\\wsl.localhost\{}", sanitize_distro(distro)));
         }
         PathBuf::from(posix)
     }
@@ -346,15 +358,44 @@ fn resolve_wsl_home(wsl_root: &Path, user_override: Option<&str>, opt: &Path) ->
         candidate.unwrap_or_else(|| "/home/kali".to_string())
     };
 
-    // Respect `home = "..."` inside /opt/pwn-broker/config.toml if set.
-    let home_posix = read_config_home_posix(&opt.join("config.toml"), &user_home_posix)
+    // Respect `home = "..."` inside /opt/pwn-broker/config.toml if set, confined under wsl_root.
+    let raw_home_posix = read_config_home_posix(&opt.join("config.toml"), &user_home_posix)
         .unwrap_or_else(|| format!("{user_home_posix}/pwn-broker"));
 
-    let mut host = wsl_root.to_path_buf();
-    for seg in home_posix.trim_start_matches('/').split('/').filter(|s| !s.is_empty()) {
-        host.push(seg);
-    }
+    let fallback_posix = format!("{user_home_posix}/pwn-broker");
+    let (host, home_posix) = match confine_posix_under_root(wsl_root, &raw_home_posix) {
+        Some(h) => (h, raw_home_posix),
+        None => {
+            let h = confine_posix_under_root(wsl_root, &fallback_posix)
+                .unwrap_or_else(|| wsl_root.join("home").join("kali").join("pwn-broker"));
+            (h, fallback_posix)
+        }
+    };
     (host, home_posix)
+}
+
+#[cfg(target_os = "windows")]
+fn confine_posix_under_root(root: &Path, posix: &str) -> Option<PathBuf> {
+    let rel = posix.strip_prefix('/')?;
+    let mut clean_segs: Vec<&str> = Vec::new();
+    for seg in rel.split('/') {
+        if seg.is_empty() || seg == "." {
+            continue;
+        }
+        if seg == ".." {
+            clean_segs.pop();
+            continue;
+        }
+        if seg.contains('\\') || seg.contains(':') || seg.contains('\0') {
+            return None;
+        }
+        clean_segs.push(seg);
+    }
+    let mut out = root.to_path_buf();
+    for seg in clean_segs {
+        out.push(seg);
+    }
+    Some(out)
 }
 
 #[cfg(target_os = "windows")]

@@ -9,7 +9,9 @@ use pwn_term::broker::playbooks::{build_auto_vars, fill_placeholders};
 use pwn_term::broker::read_snapshot;
 use pwn_term::cli::{Cli, Command, Console, VERSION_STR};
 use pwn_term::config::Config;
-use pwn_term::record::casttext::{infer_cast_metadata, write_text_copy};
+use pwn_term::record::casttext::{
+    infer_cast_metadata, write_text_copy, write_text_copy_exclusive,
+};
 use pwn_term::terminal::backend::resolve_backend;
 use pwn_term::ui::{self, LaunchOptions};
 
@@ -300,7 +302,12 @@ fn run_subcommand(
             let final_id = box_id
                 .or_else(|| inferred.as_ref().map(|(_, _, id)| id.clone()))
                 .unwrap_or_default();
-            match write_text_copy(&cast, &final_box, &final_id, &final_target) {
+            let res = if force {
+                write_text_copy(&cast, &final_box, &final_id, &final_target)
+            } else {
+                write_text_copy_exclusive(&cast, &final_box, &final_id, &final_target)
+            };
+            match res {
                 Ok(out) => {
                     console.ok(&format!("rendered {}", out.display()));
                     ExitCode::SUCCESS

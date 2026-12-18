@@ -23,7 +23,6 @@ use winit::window::{Window, WindowAttributes, WindowId};
 
 use crate::broker::model::shell_single_quote;
 use crate::broker::paths::BrokerPaths;
-use crate::broker::playbooks::fill_placeholders;
 use crate::broker::BrokerWatcher;
 use crate::config::{Config, Osc52Policy};
 use crate::highlight::rules::RuleKind;
@@ -40,6 +39,23 @@ use crate::ui::renderer::{
     render_frame, scaled_u32, FrameHitMap, SearchState, Toast, ToastKind, HORIZON_RULE_H,
     PANE_HEADER_H, STATUS_HUD_H, TAB_BAR_H,
 };
+
+const TOAST_DURATION: Duration = Duration::from_secs(4);
+const MAX_OSC52_BYTES: usize = 64 * 1024;
+
+/// Evaluate whether an untrusted remote OSC 52 clipboard write is permitted by policy.
+pub fn osc52_allowed(
+    policy: Osc52Policy,
+    window_focused: bool,
+    focused_pane: Option<u64>,
+    pane_id: u64,
+    byte_len: usize,
+) -> bool {
+    policy == Osc52Policy::FocusedOnly
+        && window_focused
+        && focused_pane == Some(pane_id)
+        && byte_len <= MAX_OSC52_BYTES
+}
 
 #[derive(Debug, Clone)]
 pub enum AppEvent {
@@ -568,14 +584,21 @@ impl PwnTermApp {
                     pane.paste_text(&text);
                 }
             }
-            PaletteAction::InsertPlaybookCommand { display, real } => {
-                // Check if any `<Placeholder>` remains — if so, ask user inline while keeping masked preview.
-                let (_, remaining) = fill_placeholders(&real, &std::collections::BTreeMap::new());
-                if !remaining.is_empty() {
+            PaletteAction::InsertPlaybookCommand {
+                raw_template,
+                real_vars,
+                display_vars,
+                pending,
+                real_ready,
+            } => {
+                // If any template `<Placeholder>` was unfilled, prompt inline using the raw template
+                // + auto-filled variable maps so substituted secrets are never rescanned or leaked.
+                if !pending.is_empty() {
                     self.command_palette.placeholder_prompt = Some(PlaceholderPrompt {
-                        template: real,
-                        display_template: display,
-                        pending: remaining,
+                        raw_template,
+                        real_vars,
+                        display_vars,
+                        pending,
                         index: 0,
                         values: std::collections::BTreeMap::new(),
                         current_input: String::new(),
@@ -585,7 +608,7 @@ impl PwnTermApp {
                 }
                 self.command_palette.close();
                 if let Some(pane) = self.active_pane() {
-                    pane.paste_text(&real);
+                    pane.paste_text(&real_ready);
                 }
             }
             PaletteAction::RunCommand(cmd) => {
@@ -1409,7 +1432,7 @@ impl PwnTermApp {
         if self
             .toast
             .as_ref()
-            .is_some_and(|t| t.created.elapsed() > Duration::from_secs(3))
+            .is_some_and(|t| t.created.elapsed() >= TOAST_DURATION)
         {
             self.toast = None;
         }
@@ -1519,13 +1542,13 @@ impl ApplicationHandler<AppEvent> for PwnTermApp {
                 self.request_redraw();
             }
             AppEvent::CopyClipboard { pane_id, text } => {
-                // Enforce OSC 52 clipboard policy: Disabled by default; FocusedOnly checks focus & size cap.
-                const MAX_OSC52_BYTES: usize = 64 * 1024;
-                if self.config.window.osc52_clipboard == Osc52Policy::FocusedOnly
-                    && self.window_focused
-                    && self.focused_pane_id() == Some(pane_id)
-                    && text.len() <= MAX_OSC52_BYTES
-                {
+                if osc52_allowed(
+                    self.config.window.osc52_clipboard,
+                    self.window_focused,
+                    self.focused_pane_id(),
+                    pane_id,
+                    text.len(),
+                ) {
                     self.set_clipboard(&text);
                 }
             }
@@ -1541,7 +1564,7 @@ impl ApplicationHandler<AppEvent> for PwnTermApp {
 
         // Expire toasts promptly without requiring an unrelated event.
         if let Some(toast) = &self.toast {
-            let expire_at = toast.created + Duration::from_secs(4);
+            let expire_at = toast.created + TOAST_DURATION;
             if now >= expire_at {
                 self.toast = None;
                 self.request_redraw();

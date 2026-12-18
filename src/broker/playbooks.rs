@@ -438,6 +438,7 @@ pub fn build_auto_vars(
 /// as `'\''` so a credential or name like `O'Brien` cannot break out of the quote.
 pub fn fill_placeholders(template: &str, vars: &BTreeMap<String, String>) -> (String, Vec<String>) {
     let mut out = String::with_capacity(template.len());
+    let mut remaining: BTreeSet<String> = BTreeSet::new();
     let mut in_single_quote = false;
     let mut in_double_quote = false;
     let bytes = template.as_bytes();
@@ -464,6 +465,7 @@ pub fn fill_placeholders(template: &str, vars: &BTreeMap<String, String>) -> (St
                         }
                     } else {
                         out.push_str(key);
+                        remaining.insert(key.to_string());
                     }
                     i += m.end();
                     continue;
@@ -471,11 +473,8 @@ pub fn fill_placeholders(template: &str, vars: &BTreeMap<String, String>) -> (St
             }
         }
         let ch = rest.chars().next().expect("non-empty rest");
-        if ch == '\'' && !in_double_quote {
-            in_single_quote = !in_single_quote;
-        } else if ch == '"' && !in_single_quote {
-            in_double_quote = !in_double_quote;
-        } else if ch == '\\' && in_double_quote && i + 1 < bytes.len() {
+        if ch == '\\' && !in_single_quote && i + 1 < bytes.len() {
+            // In POSIX shells, backslash escapes the next char everywhere outside single quotes.
             out.push(ch);
             i += 1;
             if let Some(escaped) = template[i..].chars().next() {
@@ -483,15 +482,15 @@ pub fn fill_placeholders(template: &str, vars: &BTreeMap<String, String>) -> (St
                 i += escaped.len_utf8();
             }
             continue;
+        } else if ch == '\'' && !in_double_quote {
+            in_single_quote = !in_single_quote;
+        } else if ch == '"' && !in_single_quote {
+            in_double_quote = !in_double_quote;
         }
         out.push(ch);
         i += ch.len_utf8();
     }
 
-    let remaining: BTreeSet<String> = PLACEHOLDER_RE
-        .find_iter(&out)
-        .map(|m| m.as_str().to_string())
-        .collect();
     (out, remaining.into_iter().collect())
 }
 

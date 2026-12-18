@@ -43,6 +43,19 @@ pub fn upload_base_url(address: &str, port: u16, secret: &str) -> String {
     format!("{base}/{encoded_secret}/")
 }
 
+/// Mask both the raw serve secret and its percent-encoded URL form in preview text.
+pub fn mask_serve_secret(text: &str, secret: &str) -> String {
+    if secret.is_empty() {
+        return text.to_string();
+    }
+    let encoded = percent_encode_path(secret);
+    let mut out = text.replace(&encoded, "••••••••");
+    if encoded != secret {
+        out = out.replace(secret, "••••••••");
+    }
+    out
+}
+
 /// PowerShell HTTP PUT upload one-liner for Windows targets.
 pub fn windows_upload_line(upload_url_template: &str) -> String {
     format!(

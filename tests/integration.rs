@@ -170,11 +170,13 @@ fn end_to_end_broker_palette_and_playbook_autofill() {
 
     let (filled2, rem2) = fill_placeholders(&pb.commands[1].command, &vars);
     let (masked2, _) = fill_placeholders(&pb.commands[1].command, &masked_vars);
+    assert!(filled2.contains("10.10.10.161"));
     assert!(!masked2.contains("s3rvice"));
     assert_eq!(rem2, vec!["<ShareName>".to_string()]);
     let mut prompt = PlaceholderPrompt {
-        template: filled2,
-        display_template: masked2,
+        raw_template: pb.commands[1].command.clone(),
+        real_vars: vars,
+        display_vars: masked_vars,
         pending: rem2,
         index: 0,
         values: std::collections::BTreeMap::new(),
@@ -1096,4 +1098,203 @@ fn cli_binary_exit_codes_secret_masking_and_cast_text_safety() {
         .output()
         .unwrap();
     assert_eq!(ct3.status.code(), Some(0));
+}
+
+#[test]
+fn edge_cases_scroll_wsl_confinement_quoting_masking_and_transcript_safety() {
+    use pwn_term::broker::serve;
+    use pwn_term::config::Osc52Policy;
+    use pwn_term::ui::osc52_allowed;
+    use std::collections::BTreeMap;
+
+    // 1. Top-anchored partial scroll region (`ESC[1;3r` + `ESC[3S`) must not underflow/panic.
+    let tmp = TempDir::new().unwrap();
+    let cast = tmp.path().join("region.cast");
+    let mut w = CastWriter::create(cast.clone(), 40, 6, "forest dc01 box-1", Local::now()).unwrap();
+    w.write_output(b"first\r\nsecond\r\n\x1b[1;3r\x1b[3Sthird\r\n")
+        .unwrap();
+    w.finish().unwrap();
+    let body = render_text_copy(&cast, "forest", "box-1", "dc01").unwrap();
+    assert!(body.contains("third"));
+
+    // 2. WSL `try_posix_to_host` / `posix_to_host` must reject non-`/` Windows drive & UNC paths.
+    let wsl_paths = BrokerPaths {
+        opt: PathBuf::from(r"\\wsl.localhost\kali-linux\opt\pwn-broker"),
+        home: PathBuf::from(r"\\wsl.localhost\kali-linux\home\kali\pwn-broker"),
+        wsl_distro: Some("kali-linux".into()),
+        opt_posix: "/opt/pwn-broker".into(),
+        home_posix: "/home/kali/pwn-broker".into(),
+    };
+    assert!(wsl_paths.try_posix_to_host(r"C:\Windows\System32").is_none());
+    assert!(wsl_paths.try_posix_to_host(r"\\attacker.example\share").is_none());
+    assert!(wsl_paths.try_posix_to_host("/tmp/a:b").is_none());
+    assert!(wsl_paths
+        .posix_to_host(r"C:\Windows\System32")
+        .starts_with(r"\\wsl.localhost\kali-linux"));
+    assert!(wsl_paths
+        .posix_to_host(r"\\attacker.example\share")
+        .starts_with(r"\\wsl.localhost\kali-linux"));
+
+    // 3. `fill_placeholders` tracks unquoted `\'`, never leaks substituted `<Tag>` into `remaining`,
+    //    and single-pass `PlaceholderPrompt` preserves literal `<Label>` inside `<Pass>` and quotes `O'Brien` + `<Share>`.
+    let vars_bs = BTreeMap::from([("<Pass>".to_string(), "a';echo BENIGN;'".to_string())]);
+    let (bs_filled, bs_rem) = fill_placeholders(r"echo it\'s '<Pass>'", &vars_bs);
+    assert!(bs_rem.is_empty());
+    assert_eq!(bs_filled, r"echo it\'s 'a'\'';echo BENIGN;'\'''");
+
+    let vars_tag = BTreeMap::from([("<Pass>".to_string(), "My<SecretTag>123".to_string())]);
+    let (tag_filled, tag_rem) = fill_placeholders("nxc smb 10.10.10.161 -p '<Pass>'", &vars_tag);
+    assert!(tag_rem.is_empty(), "must not leak secret tag into remaining: {tag_rem:?}");
+    assert_eq!(tag_filled, "nxc smb 10.10.10.161 -p 'My<SecretTag>123'");
+
+    let real_vars = BTreeMap::from([
+        ("<User>".to_string(), "O'Brien".to_string()),
+        ("<Pass>".to_string(), "demo<Label>".to_string()),
+    ]);
+    let display_vars = BTreeMap::from([
+        ("<User>".to_string(), "O'Brien".to_string()),
+        ("<Pass>".to_string(), "••••••••".to_string()),
+    ]);
+    let raw_tpl = "cmd '<User>' '<Pass>' '<Label>'";
+    let (_, pending) = fill_placeholders(raw_tpl, &real_vars);
+    assert_eq!(pending, vec!["<Label>".to_string()]);
+    let mut prompt = PlaceholderPrompt {
+        raw_template: raw_tpl.into(),
+        real_vars,
+        display_vars,
+        pending,
+        index: 0,
+        values: BTreeMap::new(),
+        current_input: "x';echo BENIGN;'".into(),
+    };
+    let preview = prompt.preview();
+    assert!(!preview.contains("demo<Label>"));
+    assert!(preview.contains("••••••••"));
+    let committed = prompt.commit_current().unwrap();
+    assert_eq!(
+        committed,
+        "cmd 'O'\\''Brien' 'demo<Label>' 'x'\\'';echo BENIGN;'\\'''"
+    );
+
+    // 4. Percent-encoded serve tokens (e.g. `+` -> `%2B`) must be masked across all Serve palette rows.
+    let offer_dir = tmp.path().join("offer");
+    let tools_dir = tmp.path().join("tools");
+    fs::create_dir_all(&offer_dir).unwrap();
+    fs::create_dir_all(&tools_dir).unwrap();
+    fs::write(offer_dir.join("readme.txt"), "text").unwrap();
+    let token = "demo+item=1";
+    let status = ServeStatus {
+        pid: 1,
+        box_id: "1".into(),
+        box_name: "forest".into(),
+        target: "dc01".into(),
+        folder_posix: "/tmp/offer".into(),
+        secret: token.into(),
+        address: "127.0.0.1".into(),
+        port: 8000,
+        base_url: serve::base_url("127.0.0.1", 8000),
+        upload_url_template: format!("{}<filename>", serve::upload_base_url("127.0.0.1", 8000, token)),
+        offered: serve::offered_files(&offer_dir, &tools_dir, "127.0.0.1", 8000, token),
+    };
+    let srv_snap = pwn_term::broker::model::BrokerSnapshot {
+        serve: Some(status),
+        ..Default::default()
+    };
+    let mut pal = CommandPalette::default();
+    pal.open_with(PaletteCategory::Serve, &srv_snap, None, false, true, 4444);
+    assert_eq!(pal.items.len(), 4);
+    for item in &pal.items {
+        assert!(!item.preview.contains("demo%2Bitem"), "leaked encoded token: {}", item.preview);
+        assert!(!item.subtitle.contains("demo%2Bitem"), "leaked encoded token: {}", item.subtitle);
+        assert!(!item.preview.contains(token));
+        assert!(!item.subtitle.contains(token));
+    }
+
+    // 5. Late-appearing sibling `.txt` must not be overwritten on automatic recording stop.
+    let rec_dir = tmp.path().join("rec_noclobber");
+    fs::create_dir_all(&rec_dir).unwrap();
+    let rec_paths = BrokerPaths {
+        opt: tmp.path().join("opt"),
+        home: tmp.path().join("home"),
+        wsl_distro: None,
+        opt_posix: String::new(),
+        home_posix: String::new(),
+    };
+    let rec_cfg = RecordConfig {
+        auto_render_text: true,
+        write_broker_marker: false,
+        fallback_dir: Some(rec_dir),
+    };
+    let tap = RecorderTap::new();
+    let (_, cast_file) = tap
+        .start(
+            2,
+            None,
+            40,
+            6,
+            None,
+            &pwn_term::broker::model::BrokerSnapshot::default(),
+            &rec_paths,
+            &rec_cfg,
+            None,
+        )
+        .unwrap();
+    let txt_file = cast_file.with_extension("txt");
+    fs::write(&txt_file, "separate document").unwrap();
+    tap.on_output(b"test\r\n");
+    let done = tap.stop().unwrap();
+    assert_eq!(fs::read_to_string(&txt_file).unwrap(), "separate document");
+    assert!(done.text_path.is_none());
+    assert!(done.warning.is_some());
+
+    // 6. OSC 52 policy gate: Disabled always blocks; FocusedOnly requires focused window + focused pane + <=64 KiB.
+    assert!(!osc52_allowed(Osc52Policy::Disabled, true, Some(1), 1, 16));
+    assert!(!osc52_allowed(Osc52Policy::FocusedOnly, false, Some(1), 1, 16));
+    assert!(!osc52_allowed(Osc52Policy::FocusedOnly, true, Some(2), 1, 16));
+    assert!(!osc52_allowed(Osc52Policy::FocusedOnly, true, Some(1), 1, 65_537));
+    assert!(osc52_allowed(Osc52Policy::FocusedOnly, true, Some(1), 1, 65_536));
+
+    // 7. Recording confinement refuses a `targets` junction/symlink escaping the box root.
+    #[cfg(target_os = "windows")]
+    {
+        let box_dir = tmp.path().join("jbox");
+        let outside_dir = tmp.path().join("outside_storage");
+        fs::create_dir_all(&box_dir).unwrap();
+        fs::create_dir_all(&outside_dir).unwrap();
+        let junction = box_dir.join("targets");
+        let mk = std::process::Command::new("cmd")
+            .args([
+                "/C",
+                "mklink",
+                "/J",
+                junction.to_str().unwrap(),
+                outside_dir.to_str().unwrap(),
+            ])
+            .output()
+            .unwrap();
+        if mk.status.success() {
+            let mut b: pwn_term::broker::model::BoxInfo = serde_json::from_str(
+                r#"{"id":"1","name":"jbox","platform":"testing","os":"","difficulty":"","status":"active","started":null,"finished":null,"last_target":null,"flags":{},"tools":[],"hosts":[],"folder_host":"","folder_posix":"/tmp/jbox"}"#,
+            )
+            .unwrap();
+            b.folder_host = box_dir.clone();
+            let snap = pwn_term::broker::model::BrokerSnapshot {
+                active_box: Some(b),
+                ..Default::default()
+            };
+            let cfg = RecordConfig {
+                auto_render_text: false,
+                write_broker_marker: false,
+                fallback_dir: None,
+            };
+            let jtap = RecorderTap::new();
+            let res = jtap.start(1, Some("one"), 40, 6, None, &snap, &rec_paths, &cfg, None);
+            let _ = fs::remove_dir(&junction);
+            assert!(
+                res.is_err(),
+                "recording through a box/targets junction escaping box root must fail"
+            );
+            assert!(!outside_dir.join("one").exists());
+        }
+    }
 }

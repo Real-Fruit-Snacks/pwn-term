@@ -241,8 +241,8 @@ impl TextScreen {
                 self.times.push_back(None);
             }
         } else {
-            // Bounded O(region_len) swap rotation inside sub-region.
-            for y in top..=(bottom - count) {
+            // Bounded O(region_len) swap rotation inside sub-region (safe when count == region_len).
+            for y in top..(bottom + 1 - count) {
                 self.grid.swap(y, y + count);
                 self.times.swap(y, y + count);
             }
@@ -710,7 +710,39 @@ impl Perform for TextScreen {
     }
 }
 
-/// Read an asciicast v3 `.cast` file and safely write its `pwn-broker`-compatible `.txt` companion.
+/// Read an asciicast v3 `.cast` file and write its `.txt` companion WITHOUT overwriting an
+/// existing file or following symlinks (used by automatic recording teardown and non-`--force` CLI).
+pub fn write_text_copy_exclusive(
+    cast_path: &Path,
+    box_name: &str,
+    box_id: &str,
+    target: &str,
+) -> Result<PathBuf, CastTextError> {
+    let out_path = cast_path.with_extension("txt");
+    let text = render_text_copy(cast_path, box_name, box_id, target)?;
+    let mut opts = fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut file = opts.open(&out_path).map_err(|source| CastTextError::Io {
+        path: out_path.clone(),
+        source,
+    })?;
+    if let Err(source) = file.write_all(text.as_bytes()).and_then(|()| file.flush()) {
+        drop(file);
+        let _ = fs::remove_file(&out_path);
+        return Err(CastTextError::Io {
+            path: out_path,
+            source,
+        });
+    }
+    Ok(out_path)
+}
+
+/// Read an asciicast v3 `.cast` file and safely write (or overwrite) its `pwn-broker`-compatible `.txt` companion.
 pub fn write_text_copy(
     cast_path: &Path,
     box_name: &str,

@@ -19,6 +19,7 @@ from typing import Any, Callable
 PROTOCOL_VERSION = 1
 MAX_LINE_BYTES = 64 * 1024
 MAX_CONCURRENT_CLIENTS = 16
+MAX_RECORDINGS = 256
 DEFAULT_RECORDING_TTL_SECS = 6 * 3600
 
 
@@ -127,37 +128,42 @@ class BrokerIpcServer:
         try:
             with conn:
                 conn.settimeout(2.0)
-                rfile = conn.makefile("rb")
-                wfile = conn.makefile("w", encoding="utf-8")
-                while True:
-                    raw = rfile.readline(MAX_LINE_BYTES + 1)
-                    if not raw:
-                        break
-                    if len(raw) > MAX_LINE_BYTES or not raw.endswith(b"\n"):
-                        resp = {"event": "error", "message": "request exceeds 64 KiB limit"}
-                        wfile.write(json.dumps(resp) + "\n")
-                        wfile.flush()
-                        break
-                    line = raw.decode("utf-8", errors="replace").strip()
-                    if not line:
-                        continue
-                    try:
-                        req = json.loads(line)
-                        if not isinstance(req, dict):
-                            raise ValueError("request must be a JSON object")
-                    except Exception as exc:
-                        # Close immediately on any malformed/non-JSON line (e.g. HTTP headers)
-                        # to prevent cross-protocol request smuggling over loopback TCP.
-                        resp = {"event": "error", "message": f"invalid framing: {exc}"}
-                        wfile.write(json.dumps(resp) + "\n")
-                        wfile.flush()
-                        break
-                    try:
-                        resp = self._dispatch(req)
-                    except Exception as exc:
-                        resp = {"event": "error", "message": str(exc)}
-                    wfile.write(json.dumps(resp) + "\n")
-                    wfile.flush()
+                with conn.makefile("rb") as rfile, conn.makefile("w", encoding="utf-8") as wfile:
+                    while True:
+                        try:
+                            raw = rfile.readline(MAX_LINE_BYTES + 1)
+                        except (socket.timeout, OSError):
+                            break
+                        if not raw:
+                            break
+                        if len(raw) > MAX_LINE_BYTES or not raw.endswith(b"\n"):
+                            resp = {"event": "error", "message": "request exceeds 64 KiB limit"}
+                            wfile.write(json.dumps(resp) + "\n")
+                            wfile.flush()
+                            break
+                        line = raw.decode("utf-8", errors="replace").strip()
+                        if not line:
+                            continue
+                        try:
+                            req = json.loads(line)
+                            if not isinstance(req, dict):
+                                raise ValueError("request must be a JSON object")
+                        except Exception as exc:
+                            # Close immediately on any malformed/non-JSON line (e.g. HTTP headers)
+                            # to prevent cross-protocol request smuggling over loopback TCP.
+                            resp = {"event": "error", "message": f"invalid framing: {exc}"}
+                            wfile.write(json.dumps(resp) + "\n")
+                            wfile.flush()
+                            break
+                        try:
+                            resp = self._dispatch(req)
+                        except Exception as exc:
+                            resp = {"event": "error", "message": str(exc)}
+                        try:
+                            wfile.write(json.dumps(resp) + "\n")
+                            wfile.flush()
+                        except OSError:
+                            break
         finally:
             self._client_sem.release()
 
@@ -176,8 +182,17 @@ class BrokerIpcServer:
             pane_id = int(req["pane_id"])
             target = str(req["target"])
             cast_path = str(req["cast_path"])
+            now = time.monotonic()
             with self._lock:
-                self._recordings[(client_id, pane_id)] = (target, cast_path, time.monotonic())
+                expired = [
+                    k for k, (_, _, ts) in self._recordings.items() if now - ts > self._recording_ttl_secs
+                ]
+                for k in expired:
+                    self._recordings.pop(k, None)
+                key = (client_id, pane_id)
+                if key not in self._recordings and len(self._recordings) >= MAX_RECORDINGS:
+                    return {"event": "error", "message": "recording table full"}
+                self._recordings[key] = (target, cast_path, now)
             return {"event": "ok", "message": f"registered {client_id}:{pane_id} ({target})"}
         if op == "unregister_recording":
             client_id = str(req.get("client_id") or "").strip()

@@ -121,6 +121,7 @@ pub struct Pane {
     pty_master: Arc<Mutex<Option<Box<dyn MasterPty + Send>>>>,
     child_killer: Arc<Mutex<Option<Box<dyn ChildKiller + Send + Sync>>>>,
     reader_thread: Mutex<Option<JoinHandle<()>>>,
+    defer_text_on_eof: Arc<AtomicBool>,
     child_pid: Option<u32>,
     pub recorder: RecorderTap,
     pub alive: Arc<AtomicBool>,
@@ -219,6 +220,7 @@ impl Pane {
         let recorder = RecorderTap::new();
         let alive = Arc::new(AtomicBool::new(true));
         let reader_done = Arc::new(AtomicBool::new(false));
+        let defer_text_on_eof = Arc::new(AtomicBool::new(false));
         let last_read = Arc::new(Mutex::new(Instant::now()));
 
         // Reader thread: taps every PTY byte into the active recorder and VT screen.
@@ -227,6 +229,7 @@ impl Pane {
         let bg_alive = Arc::clone(&alive);
         let bg_wake = Arc::clone(&wake);
         let bg_reader_done = Arc::clone(&reader_done);
+        let bg_defer_text = Arc::clone(&defer_text_on_eof);
         let bg_last_read = Arc::clone(&last_read);
 
         let reader_handle = thread::Builder::new()
@@ -251,7 +254,11 @@ impl Pane {
                         Err(_) => break,
                     }
                 }
-                let _ = bg_rec.stop();
+                if bg_defer_text.load(Ordering::Acquire) {
+                    let _ = bg_rec.stop_cast_only_and_stash();
+                } else {
+                    let _ = bg_rec.stop();
+                }
                 bg_reader_done.store(true, Ordering::SeqCst);
                 bg_alive.store(false, Ordering::SeqCst);
                 (bg_wake)();
@@ -303,6 +310,7 @@ impl Pane {
             pty_master,
             child_killer,
             reader_thread: Mutex::new(Some(reader_handle)),
+            defer_text_on_eof,
             child_pid,
             recorder,
             alive,
@@ -355,6 +363,7 @@ impl Pane {
             pty_master: Arc::new(Mutex::new(None)),
             child_killer: Arc::new(Mutex::new(None)),
             reader_thread: Mutex::new(None),
+            defer_text_on_eof: Arc::new(AtomicBool::new(false)),
             child_pid: None,
             recorder: RecorderTap::new(),
             alive: Arc::new(AtomicBool::new(true)),
@@ -491,14 +500,15 @@ impl Pane {
     pub fn stop_recording_deferred(&self) -> Option<(FinishedRecording, Option<TranscriptJob>)> {
         self.recorder
             .stop_cast_only()
-            .or_else(|| self.recorder.take_last_finished().map(|d| (d, None)))
+            .or_else(|| self.recorder.take_last_finished_deferred())
     }
 
     /// Gracefully tear down the PTY, drain queued output bytes from the reader thread,
-    /// and finalize any active recording (returning any deferred `.txt` render job).
+    /// and finalize any active recording (deferring `.txt` rendering off the UI thread).
     pub fn shutdown_and_stop_recording_deferred(
         &self,
     ) -> Option<(FinishedRecording, Option<TranscriptJob>)> {
+        self.defer_text_on_eof.store(true, Ordering::Release);
         if let Some(mut killer) = self.child_killer.lock().unwrap().take() {
             let _ = killer.kill();
         }

@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 
 use crate::broker::model::{shell_single_quote, BrokerSnapshot, TargetInfo};
 use crate::broker::playbooks::{build_auto_vars, fill_placeholders};
-use crate::broker::serve::windows_upload_line;
+use crate::broker::serve::{mask_serve_secret, windows_upload_line};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PaletteCategory {
@@ -47,8 +47,15 @@ impl PaletteCategory {
 pub enum PaletteAction {
     /// Insert text directly into the active terminal pane (without trailing newline).
     InsertText(String),
-    /// Insert a playbook command that keeps a masked display template separate from the real payload.
-    InsertPlaybookCommand { display: String, real: String },
+    /// Insert a playbook command carrying raw template + auto-filled maps so any interactive
+    /// placeholder fill runs in a single pass without ever rescanning substituted secrets.
+    InsertPlaybookCommand {
+        raw_template: String,
+        real_vars: BTreeMap<String, String>,
+        display_vars: BTreeMap<String, String>,
+        pending: Vec<String>,
+        real_ready: String,
+    },
     /// Insert a command and press Enter in the active pane.
     RunCommand(String),
     /// Copy text to system clipboard.
@@ -104,10 +111,14 @@ pub enum BadgeKind {
 }
 
 /// Interactive state for filling any remaining `<Placeholder>` tokens before inserting a playbook command.
+///
+/// Substitutes `raw_template` in one single pass over merged auto-vars + user values so values
+/// containing `<OtherTag>` or escaped quotes are never re-parsed or corrupted.
 #[derive(Debug, Clone)]
 pub struct PlaceholderPrompt {
-    pub template: String,
-    pub display_template: String,
+    pub raw_template: String,
+    pub real_vars: BTreeMap<String, String>,
+    pub display_vars: BTreeMap<String, String>,
     pub pending: Vec<String>,
     pub index: usize,
     pub values: BTreeMap<String, String>,
@@ -123,14 +134,17 @@ impl PlaceholderPrompt {
     }
 
     pub fn preview(&self) -> String {
-        let mut merged = self.values.clone();
+        let mut merged = self.display_vars.clone();
+        for (k, v) in &self.values {
+            merged.insert(k.clone(), v.clone());
+        }
         if !self.current_input.is_empty() {
             merged.insert(
                 self.current_placeholder().to_string(),
                 self.current_input.clone(),
             );
         }
-        fill_placeholders(&self.display_template, &merged).0
+        fill_placeholders(&self.raw_template, &merged).0
     }
 
     pub fn commit_current(&mut self) -> Option<String> {
@@ -140,7 +154,11 @@ impl PlaceholderPrompt {
         }
         self.index += 1;
         if self.index >= self.pending.len() {
-            Some(fill_placeholders(&self.template, &self.values).0)
+            let mut merged = self.real_vars.clone();
+            for (k, v) in &self.values {
+                merged.insert(k.clone(), v.clone());
+            }
+            Some(fill_placeholders(&self.raw_template, &merged).0)
         } else {
             None
         }
@@ -232,8 +250,8 @@ impl CommandPalette {
                 let real_vars = build_auto_vars(snapshot, pane_target, None, default_lport, true);
                 let filter = self.query.trim().to_ascii_lowercase();
                 for cmd in &pb.commands {
-                    let (shown_cmd, rem) = fill_placeholders(&cmd.command, &display_vars);
-                    let (real_cmd, _) = fill_placeholders(&cmd.command, &real_vars);
+                    let (shown_cmd, _) = fill_placeholders(&cmd.command, &display_vars);
+                    let (real_cmd, rem) = fill_placeholders(&cmd.command, &real_vars);
                     let search_hay = format!("{} {}", cmd.section, shown_cmd);
                     if let Some(score) = fuzzy_score(&search_hay, &filter) {
                         let subtitle = if rem.is_empty() {
@@ -250,10 +268,13 @@ impl CommandPalette {
                             badge_kind: BadgeKind::Playbook,
                             title: shown_cmd.clone(),
                             subtitle,
-                            preview: shown_cmd.clone(),
+                            preview: shown_cmd,
                             action: PaletteAction::InsertPlaybookCommand {
-                                display: shown_cmd,
-                                real: real_cmd,
+                                raw_template: cmd.command.clone(),
+                                real_vars: real_vars.clone(),
+                                display_vars: display_vars.clone(),
+                                pending: rem,
+                                real_ready: real_cmd,
                             },
                             score,
                         });
@@ -458,15 +479,15 @@ impl CommandPalette {
                         } else {
                             f.windows_cmd.clone()
                         };
-                        let primary_preview = if self.reveal_secrets || srv.secret.is_empty() {
+                        let primary_preview = if self.reveal_secrets {
                             primary_cmd.clone()
                         } else {
-                            primary_cmd.replace(&srv.secret, "••••••••")
+                            mask_serve_secret(&primary_cmd, &srv.secret)
                         };
-                        let alt_preview = if self.reveal_secrets || srv.secret.is_empty() {
+                        let alt_preview = if self.reveal_secrets {
                             alt_cmd.clone()
                         } else {
-                            alt_cmd.replace(&srv.secret, "••••••••")
+                            mask_serve_secret(&alt_cmd, &srv.secret)
                         };
                         all.push(PaletteItem {
                             badge: "[srv]".into(),
@@ -490,10 +511,10 @@ impl CommandPalette {
                 }
                 let upload_cmd = format!("curl -T <file> {}", srv.upload_url_template);
                 let ps_upload_cmd = windows_upload_line(&srv.upload_url_template);
-                let upload_url_shown = if self.reveal_secrets || srv.secret.is_empty() {
+                let upload_url_shown = if self.reveal_secrets {
                     srv.upload_url_template.clone()
                 } else {
-                    srv.upload_url_template.replace(&srv.secret, "••••••••")
+                    mask_serve_secret(&srv.upload_url_template, &srv.secret)
                 };
                 let upload_preview = format!("curl -T <file> {upload_url_shown}");
                 let ps_upload_preview = windows_upload_line(&upload_url_shown);
