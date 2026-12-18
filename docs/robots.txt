@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://real-fruit-snacks.github.io/pwn-term/sitemap.xml

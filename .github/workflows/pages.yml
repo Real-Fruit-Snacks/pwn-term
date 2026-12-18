@@ -1,0 +1,58 @@
+name: Pages
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Stage public files
+        run: |
+          mkdir -p public
+          cd docs
+          cp --parents \
+            index.html robots.txt sitemap.xml manifest.webmanifest \
+            icon.svg apple-touch-icon.png favicon.ico \
+            favicon-16.png favicon-32.png favicon-48.png \
+            icon-192.png icon-512.png icon-maskable-512.png \
+            rfs.css rfs-components.css rfs-fonts.css rfs-motion.js rfs-icons.svg \
+            styles.css script.js \
+            assets/signal-horizon.svg \
+            assets/cover-dark.svg assets/cover-light.svg \
+            assets/social-dark.png assets/social-light.png \
+            fonts/OFL.txt \
+            fonts/albert-sans-latin.woff2 fonts/albert-sans-latin-ext.woff2 \
+            fonts/azeret-mono-latin.woff2 fonts/azeret-mono-latin-ext.woff2 \
+            fonts/big-shoulders-stencil-latin.woff2 fonts/big-shoulders-stencil-latin-ext.woff2 \
+            ../public/
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: ./public
+
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy the verified site
+        id: deployment
+        uses: actions/deploy-pages@v4

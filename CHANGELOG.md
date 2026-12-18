@@ -1,0 +1,20 @@
+# Changelog
+
+All notable changes to `pwn-term` are documented in this file.
+
+## 0.1.0 (2026-12-18)
+
+### Terminal & Platform Backends
+- Added native cross-platform Rust terminal emulator using `alacritty_terminal`, `portable-pty`, `winit`, `softbuffer`, and embedded Cyclorama Dawn variable fonts (`Big Shoulders Stencil`, `Albert Sans`, `Azeret Mono` 600).
+- Added session backends for native Linux shells, Windows 11 auto-bridged Kali WSL 2 (`--cd`, `WSLENV` forwarding), SSH (`--` argument isolation), local host shells, and `pwn-broker` drop-in `-e <cmd...>` execution.
+- Added multi-tab BSP split panes (`Ctrl+Shift+D`, `Ctrl+Shift+E`, directional focus/resize, pane zoom) with active-tab-preserving narrow windowing down to `480px`.
+
+### Semantic Highlighting & Visual Brand
+- Added non-destructive semantic highlighting for active box target IPs and hostnames, VPN tunnel IP, IPv4/CIDR, IPv6, MAC addresses, open ports, URLs, Kerberos/NTLM hashes, CTF flags, CVEs, status keywords, and custom `config.toml` regex rules, with `Ctrl+Click` copy and inverse-cell contrast preservation.
+- Added Cyclorama Dawn (`LX 263` Dark default), Cyclorama Steel, and Alabaster Day (`LX 512` Light opt-in) themes, 21 canonical Precision Silkscreen vector icons, adaptive dark/light `[dwg] rfs-06` Product Tiles, and Win32 DWM dark caption integration.
+
+### `pwn-broker` Integration, Recording & Security
+- Added live `pwn-broker` status HUD (box, target, VPN, active recordings, scans, HTTP `serve`, playbooks, credentials, box uptime) via filesystem polling and optional loopback NDJSON IPC.
+- Added quick-insert command palette (`Ctrl+K`) covering `@targets`, masked `#creds` (NetExec and Impacket), `?playbooks` with single-pass quote-safe placeholder substitution and masked secret prompts, `/serve` commands, and `>actions`.
+- Added per-pane asciicast v3 `.cast` recording (`Ctrl+Shift+R`) with exclusive file creation, canonical box-root path confinement, ConPTY exit drain, and bounded `cast-text` timed `.txt` rendering compatible with `pwn-broker` and `pwn-report`.
+- Added `pwn-term status [--json]`, `playbooks [name] [--json]`, `config [--init]`, and `cast-text <file.cast>` CLI subcommands with `NO_COLOR`, `COLORFGBG`, `PWN_TERM=1` ANSI-16 tracking, secret redaction, and `OSC 52` disabled by default.

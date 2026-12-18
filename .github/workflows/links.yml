@@ -1,0 +1,31 @@
+name: links
+
+on:
+  push:
+    branches: [main]
+    paths: ['**.md', 'docs/*.html', '.github/workflows/links.yml']
+  schedule:
+    - cron: '23 6 3 * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  lychee:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: lycheeverse/lychee-action@v2
+        with:
+          args: >-
+            --no-progress --max-retries 4 --retry-wait-time 10 --timeout 30
+            --accept 200,206,429
+            --exclude '^https://github\.com/Real-Fruit-Snacks/pwn-term/(issues/new|security/advisories/new)'
+            --remap '^https://github\.com/Real-Fruit-Snacks/pwn-term/blob/main/(.*)$ file://${{ github.workspace }}/$1'
+            './**/*.md' './docs/*.html'
+          fail: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
