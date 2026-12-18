@@ -1,0 +1,58 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 800" role="img" aria-label="Folded terminal prompt and orange cursor">
+  <defs>
+    <linearGradient id="pt-ice" x1=".12" y1=".9" x2=".8" y2=".15">
+      <stop stop-color="#6AA1CB"/><stop offset=".38" stop-color="#CCE7FA"/>
+      <stop offset=".73" stop-color="#FFFFFF"/><stop offset="1" stop-color="#FFDD97"/>
+    </linearGradient>
+    <linearGradient id="pt-face" x1=".25" y1=".9" x2=".74" y2=".1">
+      <stop stop-color="#5895CB"/><stop offset=".5" stop-color="#A6D5F2"/>
+      <stop offset="1" stop-color="#F5FBFF"/>
+    </linearGradient>
+    <linearGradient id="pt-bend" x1="0" y1=".9" x2="1" y2=".1">
+      <stop stop-color="#102D4A"/><stop offset=".6" stop-color="#245D85"/>
+      <stop offset="1" stop-color="#478CBA"/>
+    </linearGradient>
+    <linearGradient id="pt-shadow" x2="0" y2="1">
+      <stop stop-color="#11243F"/><stop offset=".68" stop-color="#0A1C35"/><stop offset="1" stop-color="#27537F"/>
+    </linearGradient>
+    <linearGradient id="pt-sun">
+      <stop stop-color="#B9DEF4"/><stop offset=".5" stop-color="#FFF7DC"/><stop offset="1" stop-color="#FBA04C"/>
+    </linearGradient>
+    <linearGradient id="pt-beacon" x1="0" y1=".2" x2=".94" y2=".65">
+      <stop stop-color="#FFBC63"/><stop offset=".37" stop-color="#FF8B36"/><stop offset="1" stop-color="#EB510C"/>
+    </linearGradient>
+    <linearGradient id="pt-base" x2="0" y2="1">
+      <stop stop-color="#FFC35F"/><stop offset="1" stop-color="#FF8D28"/>
+    </linearGradient>
+    <linearGradient id="pt-fade" x2="0" y2="1">
+      <stop stop-color="white" stop-opacity=".6"/><stop offset=".8" stop-color="white" stop-opacity=".16"/><stop offset="1" stop-color="white" stop-opacity="0"/>
+    </linearGradient>
+    <mask id="pt-ripples" maskUnits="userSpaceOnUse" x="550" y="610" width="650" height="190">
+      <path fill="url(#pt-fade)" d="M595 618h523l-16 10H567zM660 631h430v8H632zM598 644h461v4H595zM620 655h488l-25 7H640zM596 671h433l56 6H600zM609 686h362l49 5H592zM622 703h528v6H671zM658 717h356l23 5H683zM595 735h530v2H595zM604 750h420v6H615zM593 776h450v5H593z"/>
+    </mask>
+    <g id="pt-form">
+
+      <path fill="#0E2946" d="M646 210 680 186H752L952 386 952 410 752 610H646V500L736 410 646 320Z"/>
+      <path fill="#E8F5FF" d="M646 210 680 186H752L718 210Z"/>
+      <path fill="url(#pt-sun)" d="M718 210 752 186 952 386V410H918Z"/>
+      <path fill="url(#pt-shadow)" d="M718 610 918 410 952 386V410L752 610Z"/>
+      <path fill="#ABCFE5" d="M646 500 680 476 770 386 736 410Z"/>
+      <path fill="url(#pt-face)" d="M646 500 736 410H918L718 610H646Z"/>
+      <path fill="url(#pt-bend)" d="M646 500 736 410H918L646 568Z"/>
+      <path fill="url(#pt-ice)" d="M646 210H718L918 410H736L646 320Z"/>
+      <path fill="#FFFFFF" d="M646 210H718L918 410 905 404 716 215H646Z" opacity=".85"/>
+      <path fill="#FFE2A5" d="M718 210 918 410 718 610H712L912 410Z"/>
+      <path fill="#DDF2FF" d="M736 410H918L911 414H732Z" opacity=".86"/>
+      <path fill="#D8EBFB" d="M646 500 649 497V607H718V610H646Z"/>
+      <path fill="#873309" d="M809 610 899 520 933 496H1079V586L1045 610Z"/>
+      <path fill="#C94A0C" d="M1045 520 1079 496V586L1045 610Z"/>
+      <path fill="url(#pt-base)" d="M899 520 933 496H1079L1045 520Z"/>
+      <path fill="url(#pt-beacon)" d="M809 610 899 520H1045V610Z"/>
+      <path fill="#FFF0BE" d="M809 610 899 520H1045V525H901Z"/>
+      <path fill="#FFBE61" d="M1042 524 1045 520V610H1042Z"/>
+    </g>
+  </defs>
+  <ellipse cx="866" cy="613" rx="247" ry="12" fill="#061327" opacity=".3"/>
+  <g mask="url(#pt-ripples)"><use href="#pt-form" transform="translate(0 1008) scale(1 -.64)"/></g>
+  <use href="#pt-form"/>
+</svg>

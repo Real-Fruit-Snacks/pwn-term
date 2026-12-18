@@ -17,10 +17,10 @@ use crate::ui::font::{CellMetrics, FontAtlas, FontFace};
 use crate::ui::icons::{self, IconKind};
 use crate::ui::palette::{BadgeKind, CommandPalette};
 
-pub const TAB_BAR_H: u32 = 36;
+pub const TAB_BAR_H: u32 = 44;
 pub const HORIZON_RULE_H: u32 = 2;
-pub const STATUS_HUD_H: u32 = 34;
-pub const PANE_HEADER_H: u32 = 22;
+pub const STATUS_HUD_H: u32 = 38;
+pub const PANE_HEADER_H: u32 = 26;
 
 #[inline]
 pub fn scaled_u32(px: u32, scale: f64) -> u32 {
@@ -259,6 +259,34 @@ pub fn render_frame(
     hit
 }
 
+// Show the program in a local Windows shell title instead of a clipped path.
+// Only shorten plain executable paths. Preserve the trusted backend prefix,
+// custom names, tagged sessions and free-form terminal titles.
+fn tab_title(pane: &Pane) -> String {
+    let title = pane.display_title();
+    if pane.target_tag.is_none()
+        && matches!(
+            pane.backend,
+            crate::terminal::backend::SessionBackend::Local { .. }
+        )
+    {
+        if let Some(program) = title.strip_prefix("local-win — ").and_then(windows_program) {
+            return format!("local-win · {program}");
+        }
+    }
+    title
+}
+
+fn windows_program(title: &str) -> Option<&str> {
+    let bytes = title.as_bytes();
+    if bytes.len() < 4 || !bytes[0].is_ascii_alphabetic() || &bytes[1..3] != b":\\" {
+        return None;
+    }
+    let file = title.rsplit('\\').next()?;
+    let (name, ext) = file.rsplit_once('.')?;
+    (!name.is_empty() && ext.eq_ignore_ascii_case("exe")).then_some(name)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_tab_bar(
     canvas: &mut Canvas<'_>,
@@ -276,18 +304,18 @@ fn render_tab_bar(
     let h = tab_bar_h as i32;
     canvas.fill_rect(0, 0, w, h, palette.chrome_bg);
 
-    let font_sz = scaled_f32(12.0, scale);
-    let small_sz = scaled_f32(11.0, scale);
-    let badge_h = scaled_i32(24, scale);
+    let font_sz = scaled_f32(13.0, scale);
+    let small_sz = scaled_f32(12.0, scale);
+    let badge_h = scaled_i32(30, scale);
     let badge_y = (h - badge_h) / 2;
-    let tab_gap = scaled_i32(4, scale);
+    let tab_gap = scaled_i32(6, scale);
     let ctrl_r = scaled_i32(4, scale).clamp(4, 8);
 
     let logical_w = (canvas.width as f64 / scale.clamp(1.0, 4.0)).round() as u32;
 
-    // Right-side controls first so we know max_x for tabs (compact labels below 580px so
-    // narrow 480px windows keep full room for active tab + overflow indicator + `+` button).
-    let theme_lbl = if logical_w >= 580 {
+    // Reserve the controls first. Compact labels leave room for the active tab
+    // and overflow count even at the 480px minimum window width.
+    let theme_lbl = if logical_w >= 720 {
         palette.kind.label()
     } else {
         match palette.kind {
@@ -337,9 +365,13 @@ fn render_tab_bar(
     } else {
         IconKind::EyeOff
     };
-    let hl_tag = if logical_w >= 580 { "[hl]" } else { "" };
-    let hl_lbl = if hl_enabled { "ON" } else { "OFF" };
-    let hl_w = measure_icon_badge(fonts, Some(hl_icon), hl_tag, hl_lbl, small_sz, scale);
+    let hl_lbl = match (logical_w >= 760, hl_enabled) {
+        (true, true) => "Highlights on",
+        (true, false) => "Highlights off",
+        (false, true) => "On",
+        (false, false) => "Off",
+    };
+    let hl_w = measure_icon_badge(fonts, Some(hl_icon), "", hl_lbl, small_sz, scale);
     let hl_x = theme_x - hl_w - scaled_i32(6, scale);
     canvas.draw_icon_token_badge(
         fonts,
@@ -347,7 +379,7 @@ fn render_tab_bar(
         hl_x,
         badge_y,
         badge_h,
-        hl_tag,
+        "",
         if hl_enabled {
             palette.ok_ink
         } else {
@@ -373,29 +405,33 @@ fn render_tab_bar(
         h: tab_bar_h,
     });
 
-    let plus_w = scaled_i32(34, scale);
+    let plus_w = scaled_i32(44, scale);
     let tabs_max_x = (hl_x - scaled_i32(6, scale) - plus_w - tab_gap).max(scaled_i32(140, scale));
 
     // `[dwg] rfs-06` Product Tile + `Big Shoulders Stencil` `PWN-TERM` header lockup
     let mut x = scaled_i32(8, scale);
-    let tile_sz = scaled_u32(22, scale);
+    let tile_sz = scaled_u32(32, scale);
     let tile_y = (h - tile_sz as i32) / 2;
     icons::draw_product_tile(canvas, x, tile_y, tile_sz, palette.kind.is_dark());
-    x += tile_sz as i32 + scaled_i32(7, scale);
+    x += tile_sz as i32;
 
-    let stencil_sz = scaled_f32(18.0, scale);
-    let stencil_base = (h + fonts.display_ascent(stencil_sz)) / 2 - scaled_i32(1, scale);
-    let wordmark_end = canvas.draw_tracked_text(
-        fonts,
-        FontFace::DisplayStencil,
-        "PWN-TERM",
-        x,
-        stencil_base,
-        stencil_sz,
-        0.055,
-        palette.fg,
-        tabs_max_x,
-    );
+    let wordmark_end = if logical_w >= 620 {
+        let stencil_sz = scaled_f32(20.0, scale);
+        let stencil_base = (h + fonts.display_ascent(stencil_sz)) / 2 - scaled_i32(1, scale);
+        canvas.draw_tracked_text(
+            fonts,
+            FontFace::DisplayStencil,
+            "PWN-TERM",
+            x + scaled_i32(8, scale),
+            stencil_base,
+            stencil_sz,
+            0.045,
+            palette.fg,
+            tabs_max_x,
+        )
+    } else {
+        x
+    };
     let div_x = wordmark_end + scaled_i32(10, scale);
     let div_w = scaled_i32(1, scale).max(1);
     if div_x < tabs_max_x {
@@ -413,12 +449,13 @@ fn render_tab_bar(
     // BOTH fit cleanly even at the 480px minimum window width.
     let total_tabs = tabs.len();
     let avail = (tabs_max_x - x).max(0);
-    let min_tab_w = scaled_i32(84, scale);
+    let min_tab_w = scaled_i32(110, scale);
     let narrow_min_tab_w = scaled_i32(48, scale);
     let max_tab_cap = scaled_i32(220, scale);
     let active = active_tab.min(total_tabs.saturating_sub(1));
     let ov_lbl = format!("{}/{}", active + 1, total_tabs.max(1));
-    let ov_w = measure_icon_badge(fonts, None, &ov_lbl, "", small_sz, scale);
+    let ov_text_w = fonts.measure_text(FontFace::MonoBold, &ov_lbl, small_sz) as i32;
+    let ov_w = (ov_text_w + scaled_i32(14, scale)).max(plus_w);
 
     let (start_idx, end_idx, hidden_count, strip_avail) = if total_tabs == 0 {
         (0, 0, 0, avail)
@@ -428,7 +465,7 @@ fn render_tab_bar(
         if min_all <= avail {
             (0, total_tabs, 0, avail)
         } else {
-            // Strictly reserve room for the `active/total` cycle pill so narrow 480-520px widths never eat it.
+            // Reserve the full hit area for the active/total counter.
             let inner_avail = (avail - ov_w - tab_gap).max(narrow_min_tab_w.min(avail));
             let slots = (((inner_avail + tab_gap) / (min_tab_w + tab_gap)).max(1) as usize)
                 .min(total_tabs);
@@ -468,7 +505,7 @@ fn render_tab_bar(
         let raw_title = tab
             .custom_title
             .clone()
-            .or_else(|| focused_pane.map(Pane::display_title))
+            .or_else(|| focused_pane.map(tab_title))
             .unwrap_or_else(|| format!("tab {}", idx + 1));
         let label = if pane_ids.len() > 1 {
             format!("{} ({})", raw_title, pane_ids.len())
@@ -494,8 +531,8 @@ fn render_tab_bar(
         } else {
             palette.chrome_bg
         };
-        let tab_top = scaled_i32(5, scale);
-        let tab_h = h - scaled_i32(7, scale);
+        let tab_top = badge_y;
+        let tab_h = badge_h;
         canvas.fill_rounded_rect(x, tab_top, tab_w, tab_h, ctrl_r, bg, Some(border));
         if is_active {
             let ul_h = scaled_i32(2, scale).max(2);
@@ -519,7 +556,7 @@ fn render_tab_bar(
             base_y,
             small_sz,
             if is_active {
-                palette.border_active
+                palette.beacon_ink
             } else {
                 palette.fg_dim
             },
@@ -585,23 +622,26 @@ fn render_tab_bar(
         x += tab_w + tab_gap;
     }
 
-    // Clickable `active/total` overflow cycle pill when narrow windows hide tabs
+    // Center a short count in the same bezel as the new-tab control.
     if hidden_count > 0 && x + ov_w <= hl_x - scaled_i32(6, scale) - plus_w - tab_gap {
-        canvas.draw_icon_token_badge(
-            fonts,
-            None,
+        canvas.fill_rounded_rect(
             x,
             badge_y,
+            ov_w,
             badge_h,
+            ctrl_r,
+            palette.badge_bg,
+            Some(palette.badge_border),
+        );
+        let baseline = badge_y + (badge_h + fonts.mono_ascent(small_sz)) / 2 - 1;
+        canvas.draw_text(
+            fonts,
+            FontFace::MonoBold,
             &ov_lbl,
-            palette.steel_ink,
-            "",
-            palette.fg,
-            None,
-            None,
-            palette,
+            x + (ov_w - ov_text_w) / 2,
+            baseline,
             small_sz,
-            scale,
+            palette.steel_ink,
             x + ov_w,
         );
         hit.tab_overflow_btn = Some(Rect {
@@ -624,7 +664,7 @@ fn render_tab_bar(
             palette.badge_bg,
             Some(palette.badge_border),
         );
-        let plus_ico = scaled_u32(14, scale);
+        let plus_ico = scaled_u32(16, scale);
         let ix = x + (plus_w - plus_ico as i32) / 2;
         let iy = badge_y + (badge_h - plus_ico as i32) / 2;
         canvas.draw_icon(IconKind::Plus, ix, iy, plus_ico, palette.steel_ink, x + plus_w - 2);
@@ -717,7 +757,7 @@ fn render_pane(
     } else {
         0
     };
-    let hdr_sz = scaled_f32(11.0, scale);
+    let hdr_sz = scaled_f32(12.0, scale);
     if show_header && outer.h > header_h {
         let hx = outer.x as i32;
         let hy = outer.y as i32;
@@ -740,7 +780,7 @@ fn render_pane(
         let mut px = hx + scaled_i32(8, scale);
         let base_y = hy + (hh + fonts.mono_ascent(hdr_sz)) / 2 - 1;
         let max_x = hx + hw - scaled_i32(8, scale);
-        let hdr_ico = scaled_u32(12, scale);
+        let hdr_ico = scaled_u32(14, scale);
         let hdr_iy = hy + (hh - hdr_ico as i32) / 2;
 
         let backend_col = if is_tab_active_pane {
@@ -1239,23 +1279,20 @@ fn render_status_hud(
     canvas.fill_rect(0, y0, w, h, palette.chrome_bg);
     canvas.fill_rect(0, y0, w, 1, palette.border);
 
-    let badge_h = scaled_i32(24, scale);
+    let badge_h = scaled_i32(26, scale);
     let badge_y = y0 + (h - badge_h) / 2;
-    let sz = scaled_f32(11.0, scale);
+    let sz = scaled_f32(11.5, scale);
     let gap = scaled_i32(6, scale);
     let logical_w = (width as f64 / scale.clamp(1.0, 4.0)).round() as u32;
 
     // Right-side summary first (elapsed box uptime + counts + palette hint), progressively
     // compacting at narrow widths so left-side mission telemetry never collides or overlaps.
     let mut right_x = w - scaled_i32(8, scale);
-    let (hint_ico, hint) = if logical_w >= 1360 {
-        (Some(IconKind::Terminal), "Ctrl+K palette")
-    } else if logical_w >= 900 {
-        (Some(IconKind::Terminal), "Ctrl+K")
-    } else if logical_w >= 560 {
-        (None, "Ctrl+K")
+    // Ctrl+Shift+P is still available when the optional Ctrl+K binding is off.
+    let (hint_ico, hint) = if logical_w >= 1040 {
+        (Some(IconKind::Terminal), "Ctrl+Shift+P  Palette")
     } else {
-        (None, "^K")
+        (None, "Ctrl+Shift+P")
     };
     let hint_w = measure_icon_badge(fonts, hint_ico, "", hint, sz, scale);
     if right_x - hint_w >= scaled_i32(8, scale) {
@@ -1429,19 +1466,19 @@ fn render_status_hud(
             None,
         );
     } else {
-        let lbl = if snapshot.broker_available {
-            "no open box"
+        let (icon, tag, label, compact) = if snapshot.broker_available {
+            (IconKind::Package, "[box]", "No open box", "None")
         } else {
-            "standalone"
+            (IconKind::Terminal, "[i]", "Standalone", "Solo")
         };
         add_badge(
             fonts,
             0,
-            IconKind::Package,
-            "[box]",
-            palette.fg_dim,
-            lbl.to_string(),
-            "none".to_string(),
+            icon,
+            tag,
+            palette.steel_ink,
+            label.to_string(),
+            compact.to_string(),
             palette.fg_dim,
             None,
             None,
@@ -1497,8 +1534,8 @@ fn render_status_hud(
                 IconKind::AlertTriangle,
                 "[!]",
                 palette.warn_ink,
-                "no vpn",
-                "off",
+                "VPN off",
+                "Off",
                 palette.fg_dim,
             )
         };
@@ -2667,4 +2704,21 @@ fn find_search_cols(
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tab_title_tests {
+    use super::windows_program;
+
+    #[test]
+    fn compact_only_plain_windows_program_paths() {
+        assert_eq!(windows_program(r"C:\Windows\System32\cmd.exe"), Some("cmd"));
+        assert_eq!(
+            windows_program(r"D:\Program Files\PowerShell\pwsh.EXE"),
+            Some("pwsh")
+        );
+        assert_eq!(windows_program(r"C:\work\notes.md"), None);
+        assert_eq!(windows_program(r"C:\work\edit.exe — notes"), None);
+        assert_eq!(windows_program("Notes · 引用"), None);
+    }
 }

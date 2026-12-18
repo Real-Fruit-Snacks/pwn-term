@@ -6,3 +6,5 @@ __pycache__/
 *.swp
 .DS_Store
 Thumbs.db
+AGENTS.md
+AGENTS.override.md

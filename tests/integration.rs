@@ -1795,6 +1795,61 @@ fn ui_responsive_tabs_inverse_contrast_secret_masking_and_day_cli() {
     );
     assert!(hit_many.tab_overflow_btn.is_some(), "expected +N overflow pill");
 
+    // Exercise each side of the compact label breakpoints with fractional DPI.
+    for (logical, scale, theme, highlights) in [
+        (480, 2.0, dawn, false),
+        (619, 1.25, Palette::alabaster_day(), true),
+        (620, 1.5, Palette::cyclorama_steel(), false),
+        (719, 1.25, dawn, true),
+        (720, 1.5, Palette::alabaster_day(), false),
+        (759, 2.0, dawn, true),
+        (760, 1.25, Palette::cyclorama_steel(), false),
+    ] {
+        let scaled = |px| pwn_term::ui::renderer::scaled_u32(px, scale);
+        let (width, height) = (scaled(logical), scaled(320));
+        let mut frame = vec![0; (width * height) as usize];
+        let cells = fonts.cell_metrics(14.0 * scale as f32, 1.25);
+        let hit = render_frame(
+            &mut frame,
+            width,
+            height,
+            &theme,
+            &mut fonts,
+            cells,
+            &four_tabs,
+            7,
+            &four_panes,
+            &BrokerSnapshot::default(),
+            &mut hl,
+            &CommandPalette::default(),
+            &SearchState::default(),
+            None,
+            highlights,
+            8,
+            scale,
+        );
+        assert!(hit.tabs.iter().any(|(idx, _)| *idx == 7));
+        let mut controls: Vec<_> = hit.tabs.iter().map(|(_, rect)| *rect).collect();
+        controls.extend([
+            hit.tab_overflow_btn.expect("overflow count"),
+            hit.new_tab_btn.expect("new tab"),
+            hit.hl_toggle_btn.expect("highlights"),
+            hit.theme_toggle_btn.expect("theme"),
+        ]);
+        let mut end = 0;
+        for rect in controls {
+            assert!(
+                rect.x >= end && rect.x + rect.w <= width,
+                "{logical}px at {scale}x"
+            );
+            assert!(
+                rect.w >= scaled(44) && rect.h >= scaled(44),
+                "{logical}px at {scale}x, {rect:?}"
+            );
+            end = rect.x + rect.w;
+        }
+    }
+
     // 6. Search bar highlights ONLY the focused pane (matching `[N]` count), paints primary match with
     // `search_focus_bg`, and sits cleanly below the pane header row.
     let p_left = Pane::new_headless(

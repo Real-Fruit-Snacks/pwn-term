@@ -42,7 +42,7 @@ pub enum CliBackend {
 #[command(
     name = "pwn-term",
     version = VERSION_STR,
-    about = "Cross-platform native terminal for the pwn-broker suite",
+    about = env!("CARGO_PKG_DESCRIPTION"),
     disable_version_flag = true,
     term_width = 92
 )]

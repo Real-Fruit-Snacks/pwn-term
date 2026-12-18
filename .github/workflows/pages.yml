@@ -24,13 +24,13 @@ jobs:
           mkdir -p public
           cd docs
           cp --parents \
-            index.html robots.txt sitemap.xml manifest.webmanifest \
+            index.html 404.html robots.txt sitemap.xml manifest.webmanifest \
             icon.svg apple-touch-icon.png favicon.ico \
             favicon-16.png favicon-32.png favicon-48.png \
             icon-192.png icon-512.png icon-maskable-512.png \
             rfs.css rfs-components.css rfs-fonts.css rfs-motion.js rfs-icons.svg \
             styles.css script.js \
-            assets/signal-horizon.svg \
+            assets/prompt-dark.svg assets/prompt-light.svg \
             assets/cover-dark.svg assets/cover-light.svg \
             assets/social-dark.png assets/social-light.png \
             fonts/OFL.txt \

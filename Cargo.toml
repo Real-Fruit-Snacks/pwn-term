@@ -2,7 +2,7 @@
 name = "pwn-term"
 version = "0.1.0"
 authors = ["Real-Fruit-Snacks"]
-description = "Cross-platform native terminal for the pwn-broker suite"
+description = "Native terminal with split panes for Windows and Linux"
 license = "MIT"
 repository = "https://github.com/Real-Fruit-Snacks/pwn-term"
 homepage = "https://real-fruit-snacks.github.io/pwn-term/"

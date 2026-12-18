@@ -18,6 +18,23 @@ cargo test --all-targets
 cargo build --release
 ```
 
+## Artwork
+
+Edit the 64-unit product mark in `docs/icon.svg` and the large illustration in
+`tools/prompt.svg`. The cover title and description live in `docs/assets/cover.toml`.
+
+To regenerate the native icons, favicons, web illustrations and repository
+covers, use Python 3.11+ with the [RFS v3.2.0 tools](https://github.com/Real-Fruit-Snacks/rfs-brand/tree/v3.2.0/tools)
+with Pillow, fonttools, Brotli and resvg-py installed. From the root of this repository, run
+
+```sh
+python -B tools/brand.py --brand ../rfs-brand
+```
+
+Check the 16 px favicon, both native title bars and both cover themes.
+The two social images are 1280 × 640 px. Use `docs/assets/social-dark.png`
+for the GitHub social preview.
+
 ## Guidelines
 
 - Keep changes focused and add unit or integration tests in `tests/integration.rs` for behavioral changes.

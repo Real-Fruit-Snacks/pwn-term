@@ -241,13 +241,13 @@ impl Palette {
             search_focus_bg: Rgb::from_hex(0xBD4811),
             search_focus_fg: Rgb::from_hex(0xFFFFFF),
 
-            chrome_bg: Rgb::from_hex(0x0B0B0F),
+            chrome_bg: Rgb::from_hex(0x0C0C10),
             chrome_surface: Rgb::from_hex(0x111117),
             chrome_elevated: Rgb::from_hex(0x17171F),
             border: Rgb::from_hex(0x252630),
             control_border: Rgb::from_hex(0x676C80),
             border_active: Rgb::from_hex(0xF06E2B),
-            badge_bg: Rgb::from_hex(0x0E0E13),
+            badge_bg: Rgb::from_hex(0x08080B),
             badge_border: Rgb::from_hex(0x676C80),
 
             steel_fill: Rgb::from_hex(0x18496B),
@@ -325,7 +325,7 @@ impl Palette {
             border: Rgb::from_hex(0xCFD5DC),
             control_border: Rgb::from_hex(0x78818F),
             border_active: Rgb::from_hex(0xAD3D0A),
-            badge_bg: Rgb::from_hex(0xFFFFFF),
+            badge_bg: Rgb::from_hex(0xEEF2F5),
             badge_border: Rgb::from_hex(0x78818F),
 
             steel_fill: Rgb::from_hex(0x18496B),

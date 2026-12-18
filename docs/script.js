@@ -4,242 +4,175 @@
   const byId = id => document.getElementById(id);
   const root = document.documentElement;
   const toggle = byId("theme-toggle");
-  const preview = byId("terminal");
-  const palettes = document.querySelector(".preview [role=radiogroup]");
-  const highlighter = byId("highlight");
-
   function syncTheme() {
     const light = root.dataset.theme === "light";
     toggle.setAttribute("aria-pressed", String(light));
-    toggle.title = light ? "Switch to LX 263 Dark" : "Switch to LX 512 Light";
-    const skin = light ? "day" : "dawn";
-    const choice = palettes.querySelector(`[data-skin="${skin}"]`);
-    if (palettes.dataset.rfsSegBound) {
-      choice.click();
-    } else {
-      // Initialize the saved selection before the kit binds its roving radio group.
-      palettes.querySelectorAll("button").forEach(button => {
-        button.setAttribute("aria-checked", String(button === choice));
-      });
-    }
-    preview.dataset.skin = skin;
+    toggle.title = light ? "Switch to dark mode" : "Switch to light mode";
   }
   syncTheme();
   toggle.addEventListener("click", () => {
-    const theme = root.dataset.theme === "light" ? "dark" : "light";
     const apply = () => {
-      setPageTheme(theme);
+      const next = root.dataset.theme === "light" ? "dark" : "light";
+      setPageTheme(next);
       syncTheme();
-      try { localStorage.setItem("rfs-theme", theme); } catch {}
+      try { localStorage.setItem("rfs-theme", next); } catch {}
     };
-    if (document.startViewTransition && matchMedia("(prefers-reduced-motion: no-preference)").matches) {
-      document.startViewTransition(apply);
-    } else {
-      apply();
-    }
+    if (document.startViewTransition && motion.matches) document.startViewTransition(apply);
+    else apply();
   });
-  palettes.addEventListener("change", event => {
-    preview.dataset.skin = event.target.dataset.skin;
-  });
-  function showHighlights() {
-    preview.dataset.highlight = highlighter.checked ? "on" : "off";
-    preview.querySelector(".hl-state").textContent = highlighter.checked ? "ON" : "OFF";
-  }
-  highlighter.addEventListener("change", showHighlights);
-  showHighlights();
 
-  const nav = byId("navigation");
-  const menu = document.querySelector(".nav-toggle");
-  function showMenu(open) {
-    menu.setAttribute("aria-expanded", String(open));
-    nav.classList.toggle("open", open);
+  root.classList.add("interactive");
+  if (!byId("pipeline")) return;
+
+  const scroll = byId("page-scroll");
+  const menu = byId("menu");
+  const navigation = byId("navigation");
+  const motion = matchMedia("(prefers-reduced-motion: no-preference)");
+
+  function closeMenu() {
+    menu.setAttribute("aria-expanded", "false");
   }
-  document.addEventListener("click", event => {
-    showMenu(menu.contains(event.target) && !nav.classList.contains("open"));
+
+  menu.addEventListener("click", () => {
+    menu.setAttribute("aria-expanded", String(menu.getAttribute("aria-expanded") !== "true"));
   });
+  navigation.addEventListener("click", closeMenu);
+  new ResizeObserver(() => {
+    if (!menu.getClientRects().length) closeMenu();
+  }).observe(menu);
   document.addEventListener("keydown", event => {
-    if (event.key === "Escape" && nav.classList.contains("open")) {
-      showMenu(false);
+    if (event.key === "Escape" && menu.getAttribute("aria-expanded") === "true") {
+      closeMenu();
       menu.focus();
     }
   });
-  document.querySelector(".masthead").addEventListener("focusout", event => {
-    if (!event.currentTarget.contains(event.relatedTarget)) showMenu(false);
-  });
-
-  // Pipeline and command panels share keyboard behavior and browser find support.
-  function bindTabs(group) {
-    const tabs = [...group.querySelectorAll('[role="tab"]')];
-    const list = group.querySelector('[role="tablist"]');
-    const stage = list.classList.contains("stages");
-    const panel = tab => byId(tab.getAttribute("aria-controls"));
-    const activate = (next, focus = false) => {
-      tabs.forEach(tab => {
-        const selected = tab === next;
-        tab.setAttribute("aria-selected", String(selected));
-        tab.tabIndex = selected ? 0 : -1;
-        if (selected) panel(tab).removeAttribute("hidden");
-        else panel(tab).setAttribute("hidden", "until-found");
-      });
-      if (stage) byId("position").textContent = `0${tabs.indexOf(next) + 1} / 04`;
-      if (focus) next.focus({ preventScroll: true });
-    };
-    const step = delta => {
-      const index = tabs.findIndex(tab => tab.tabIndex === 0);
-      return tabs[(index + delta + tabs.length) % tabs.length];
-    };
-    tabs.forEach(tab => {
-      tab.addEventListener("click", () => activate(tab));
-      panel(tab).addEventListener("beforematch", () => activate(tab));
+  for (const type of ["click", "focusin"]) {
+    document.addEventListener(type, event => {
+      if (!navigation.contains(event.target) && !menu.contains(event.target)) closeMenu();
     });
-    list.addEventListener("keydown", event => {
-      const jump = stage && matchMedia("(max-width: 44em)").matches ? 2 : 1;
-      const next = {
-        ArrowLeft: step(-1), ArrowRight: step(1), ArrowUp: step(-jump), ArrowDown: step(jump),
-        Home: tabs[0], End: tabs.at(-1)
-      }[event.key];
-      if (!next) return;
-      event.preventDefault();
-      activate(next, true);
-    });
-    if (stage) {
-      document.querySelectorAll("[data-step]").forEach(button => {
-        button.addEventListener("click", () => activate(step(Number(button.dataset.step))));
-      });
-    }
-  }
-  document.querySelectorAll("[data-tabs]").forEach(bindTabs);
-  document.querySelectorAll("[data-open]").forEach(link => {
-    link.addEventListener("click", () => byId("tab-" + link.dataset.open).click());
-  });
-
-  // Only use sample values. Never accept a real credential or execute a command.
-  const samples = [
-    ["@", "dc01 · IP", "10.10.10.161", "Insert the pane’s target address or hostname."],
-    ["@", "dc01 · Host", "dc01.htb.local", "Use the host label stored with the target."],
-    ["#", "demo · Masked", "demo / ********", "The native palette masks credentials until you reveal them. This sample contains no secret."],
-    ["#", "guest · Masked", "guest / ********", "Only the sample username and mask are available to copy."],
-    ["?", "Target folder", "cd ~/pwn-broker/active/forest/targets/dc01", "The native palette fills known playbook placeholders and asks for the remaining values."],
-    ["?", "Workspace status", "pwn-term status --json", "This sample playbook entry prints the current workspace as JSON."],
-    ["/", "Serve URL", "http://10.10.14.8:8000/", "The native palette builds transfer commands from the active broker file list."],
-    ["/", "notes.txt", "http://10.10.14.8:8000/notes.txt", "This sample shows the local serve URL for one file."]
-  ];
-  const query = byId("query");
-  const results = byId("results");
-  const snippet = byId("snippet");
-  const snippetCopy = byId("insert").querySelector(".copy");
-  const prefixes = [...document.querySelectorAll(".prefixes button")];
-
-  function selectSample(button, [, , text, note]) {
-    for (const row of results.children) {
-      row.setAttribute("aria-pressed", String(row === button));
-      row.querySelector("code").textContent = row === button ? "Selected" : "Insert";
-    }
-    snippet.textContent = text;
-    snippetCopy.disabled = false;
-    snippetCopy.dataset.rfsCopyText = text;
-    snippetCopy.removeAttribute("data-copied");
-    byId("source-note").textContent = note;
   }
 
-  function filterSamples() {
-    const term = query.value.trim().toLowerCase();
-    const prefix = term && prefixes.find(button => button.textContent.startsWith(term[0]));
-    const filter = prefix ? term.slice(1).trim() : term;
-    prefixes.forEach(button => button.setAttribute("aria-pressed", String(button === prefix)));
-    results.replaceChildren();
-    for (const sample of samples) {
-      const [key, label, value] = sample;
-      if (prefix && key !== term[0]) continue;
-      const source = prefixes.find(button => button.textContent.startsWith(key)).textContent;
-      const text = [source, label, value].join(" ").toLowerCase();
-      let pos = 0;
-      for (const char of text) if (char === filter[pos]) pos++;
-      if (pos !== filter.length) continue;
-      const button = document.createElement("button");
-      button.type = "button";
-      button.textContent = key + " " + label;
-      button.setAttribute("aria-pressed", "false");
-      const action = document.createElement("code");
-      action.textContent = "Insert";
-      button.append(action);
-      button.addEventListener("click", () => selectSample(button, sample));
-      results.append(button);
-      if (results.childElementCount === 1) selectSample(button, sample);
-    }
-    if (!results.childElementCount) {
-      snippetCopy.disabled = true;
-      snippetCopy.removeAttribute("data-copied");
-      snippetCopy.dataset.rfsCopyText = "";
-      snippet.textContent = "[empty]";
-      byId("source-note").textContent = "";
-      const empty = document.createElement("p");
-      empty.textContent = "No matching samples. Try @ or clear the filter.";
-      results.append(empty);
-    }
-  }
-  prefixes.forEach(button => button.addEventListener("click", () => {
-    query.value = button.textContent[0];
-    filterSamples();
-    query.focus({ preventScroll: true });
+  const sections = Array.from(navigation.querySelectorAll('a[href^="#"]'), link => ({
+    link, section: byId(link.hash.slice(1))
   }));
-  query.addEventListener("input", filterSamples);
-  results.addEventListener("keydown", event => {
-    const next = event.key === "ArrowDown" ? event.target.nextElementSibling :
-      event.key === "ArrowUp" ? event.target.previousElementSibling || query : null;
-    if (!next) return;
-    event.preventDefault();
-    next.focus();
-  });
-  query.addEventListener("keydown", event => {
-    if (event.key === "Enter" || event.key === "ArrowDown") {
-      event.preventDefault();
-      results.querySelector("button")?.focus();
+  function markSection() {
+    const edge = scroll.getBoundingClientRect().top + Math.min(scroll.clientHeight / 3, 180);
+    for (const { link, section } of sections) {
+      const bounds = section.getBoundingClientRect();
+      if (bounds.top <= edge && edge < bounds.bottom) link.setAttribute("aria-current", "location");
+      else link.removeAttribute("aria-current");
     }
-  });
-  filterSamples();
-  document.addEventListener("keydown", event => {
-    if (event.ctrlKey && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "k") {
-      event.preventDefault();
-      showMenu(false);
-      byId("tab-insert").click();
-      query.focus({ preventScroll: true });
-      query.select();
-      byId("commands").scrollIntoView();
-    }
-  });
+  }
+  scroll.addEventListener("scroll", markSection, { passive: true });
+  new ResizeObserver(markSection).observe(byId("top"));
 
-  // rfs-motion.js owns clipboard writes and reports the outcome through rfs:copy.
-  const region = byId("rfs-toast-stack");
-  let dismiss;
-  function feedback(copied, source) {
-    const toast = document.createElement("p");
-    toast.className = "rfs-toast " + (copied ? "is-ok" : "is-fail");
-    toast.textContent = copied ? "[ok] Copied to clipboard." : "[x] Clipboard unavailable. Copy the selected text manually.";
-    if (!copied) {
+  const terminal = byId("terminal");
+  const highlight = byId("highlight");
+  const themes = document.querySelector("[data-rfs-segmented]");
+  const skins = {
+    dawn: ["LX 263 Dawn", "cyclorama-dawn"],
+    steel: ["LX 263 Steel", "cyclorama-steel"],
+    day: ["LX 512 Day", "alabaster-day"]
+  };
+  function showSkin(skin) {
+    terminal.dataset.skin = skin;
+    const [label, setting] = skins[skin];
+    byId("skin-label").textContent = label;
+    byId("theme-name").textContent = setting;
+  }
+  themes.addEventListener("change", event => showSkin(event.target.dataset.skin));
+  // Set the initial preview before the kit initializes its roving radio focus.
+  if (root.dataset.theme === "light") {
+    for (const button of themes.querySelectorAll("[data-skin]")) {
+      button.setAttribute("aria-checked", String(button.dataset.skin === "day"));
+    }
+    showSkin("day");
+  }
+  function showHighlights() {
+    terminal.dataset.highlight = highlight.checked ? "on" : "off";
+  }
+  highlight.addEventListener("change", showHighlights);
+  showHighlights();
+
+  const layouts = document.querySelectorAll("[data-layout]");
+  const shortcuts = {
+    side: ["D", "opens a pane beside the active one."],
+    stack: ["E", "opens a pane below the active one."],
+    zoom: ["Z", "zooms the focused pane. Press it again to restore the split."]
+  };
+  function selectLayout(layout) {
+    terminal.dataset.arrangement = layout;
+    for (const choice of layouts) {
+      choice.setAttribute("aria-pressed", String(choice.dataset.layout === layout));
+    }
+    const [key, action] = shortcuts[layout];
+    const keycap = text => {
+      const kbd = document.createElement("kbd");
+      kbd.textContent = text;
+      return kbd;
+    };
+    byId("layout-hint").replaceChildren(
+      keycap("Ctrl"), " + ", keycap("Shift"), " + ", keycap(key), " ", action
+    );
+  }
+  for (const button of layouts) {
+    button.addEventListener("click", () => selectLayout(button.dataset.layout));
+  }
+
+  const query = byId("query");
+  const clear = byId("clear");
+  const rows = Array.from(byId("results").children);
+  const normalize = text => text.toLowerCase().replaceAll("control", "ctrl").replace(/[+\s]+/g, "");
+  function filterShortcuts() {
+    const term = normalize(query.value);
+    let count = 0;
+    for (const row of rows) {
+      row.hidden = !normalize(row.textContent).includes(term);
+      if (!row.hidden) count++;
+    }
+    clear.hidden = !query.value;
+    const label = count === 1 ? "shortcut" : "shortcuts";
+    byId("filter-status").textContent = !term ? "" :
+      count ? `[i] ${count} ${label} found` : "No matching shortcuts. Try a key or clear the filter.";
+  }
+  query.addEventListener("input", filterShortcuts);
+  clear.addEventListener("click", () => {
+    query.value = "";
+    filterShortcuts();
+    query.focus();
+  });
+  filterShortcuts();
+
+  // The kit writes to the clipboard. Keep the visible command selectable on denial.
+  const toasts = byId("rfs-toast-stack");
+  let timer;
+  document.addEventListener("rfs:copy", event => {
+    const { copied } = event.detail;
+    if (copied) {
+      window.RFS.triggerIconMotion(event.target);
+    } else {
       const range = document.createRange();
-      range.selectNodeContents(source);
-      const selection = window.getSelection();
+      range.selectNodeContents(event.target.closest(".rfs-code-card").querySelector("code"));
+      const selection = getSelection();
       selection.removeAllRanges();
       selection.addRange(range);
     }
-    region.replaceChildren(toast);
-    clearTimeout(dismiss);
-    dismiss = setTimeout(() => region.replaceChildren(), copied ? 2000 : 4500);
-  }
-  document.querySelectorAll(".copy").forEach(button => {
-    const source = button.closest(".rfs-code-card").querySelector("pre code");
-    button.dataset.rfsCopyText = source.textContent;
-    button.addEventListener("rfs:copy", event => feedback(event.detail.copied, source));
+    const note = document.createElement("p");
+    note.className = copied ? "rfs-toast is-ok" : "rfs-toast is-fail";
+    note.textContent = copied ? "[ok] Command copied" : "[x] Clipboard unavailable. Copy the selected command manually.";
+    toasts.replaceChildren(note);
+    clearTimeout(timer);
+    timer = setTimeout(() => toasts.replaceChildren(), copied ? 2200 : 4800);
   });
-  preview.addEventListener("click", async event => {
-    const token = event.target.closest("em");
-    if (!token || !highlighter.checked || !event.ctrlKey) return;
-    try {
-      await navigator.clipboard.writeText(token.textContent);
-      feedback(true, token);
-    } catch {
-      feedback(false, token);
+
+  function revealGuide() {
+    const target = byId(location.hash.slice(1));
+    const article = target?.closest("details");
+    if (article && !article.open) {
+      article.open = true;
+      article.scrollIntoView({ block: "start", behavior: "instant" });
     }
-  });
+  }
+  window.addEventListener("hashchange", revealGuide);
+  revealGuide();
 })();

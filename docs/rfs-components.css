@@ -584,7 +584,7 @@
   --progress-bar-animation: rfs-beam-sheen calc(2.1s * var(--rfs-prog-speed)) linear infinite;
 }
 
-.rfs-progress[value="100"] {
+.rfs-progress:is([data-rfs-complete], [max="100"][value="100"]) {
   --progress-bar-fill: var(--rfs-signal);
   --progress-bar-animation: none;
 }
@@ -664,7 +664,7 @@ progress.rfs-progress-dmx {
     var(--rfs-horizon-rule);
 }
 
-progress.rfs-progress-dmx[value="100"] {
+progress.rfs-progress-dmx:is([data-rfs-complete], [max="100"][value="100"]) {
   --rfs-dmx-fill: var(--rfs-signal);
 }
 
@@ -787,7 +787,7 @@ progress.rfs-progress-ring {
   transition: --rfs-ring-val 0s var(--rfs-ease);
 }
 
-progress.rfs-progress-ring[value="100"] {
+progress.rfs-progress-ring:is([data-rfs-complete], [max="100"][value="100"]) {
   --rfs-ring-fill: var(--rfs-signal);
   background-image: conic-gradient(var(--rfs-signal) 100%, transparent 0);
 }
@@ -809,9 +809,7 @@ progress.rfs-progress-ring:indeterminate {
 }
 
 @supports (background-clip: border-area) {
-  progress.rfs-progress-ring,
-  progress.rfs-progress-ring:indeterminate,
-  progress.rfs-progress-ring[value="100"] {
+  progress.rfs-progress-ring {
     background-clip: border-area;
     border: var(--rfs-ring-thickness) solid transparent;
     background-origin: border-box;
@@ -819,9 +817,7 @@ progress.rfs-progress-ring:indeterminate {
 }
 
 @supports not (background-clip: border-area) {
-  progress.rfs-progress-ring,
-  progress.rfs-progress-ring:indeterminate,
-  progress.rfs-progress-ring[value="100"] {
+  progress.rfs-progress-ring {
     border: 0;
     mask-image: radial-gradient(
       farthest-side,

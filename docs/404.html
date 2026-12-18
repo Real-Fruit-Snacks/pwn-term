@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#050507">
+  <meta name="robots" content="noindex">
+  <base href="/pwn-term/">
+  <title>Page not found · pwn-term</title>
+  <script>
+    function setPageTheme(theme) {
+      document.documentElement.dataset.theme = theme;
+      document.querySelector('meta[name="color-scheme"]').content = theme;
+      document.querySelector('meta[name="theme-color"]').content = theme === "light" ? "#F5F7F9" : "#050507";
+    }
+    try {
+      if (localStorage.getItem("rfs-theme") === "light") setPageTheme("light");
+    } catch {}
+  </script>
+  <link rel="icon" href="favicon.ico">
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="apple-touch-icon.png">
+  <link rel="stylesheet" href="rfs-fonts.css">
+  <link rel="stylesheet" href="rfs.css">
+  <link rel="stylesheet" href="rfs-components.css">
+  <link rel="stylesheet" href="styles.css">
+  <script defer src="rfs-motion.js"></script>
+  <script defer src="script.js"></script>
+</head>
+<body class="rfs-shell">
+  <header class="rfs-shell-header">
+    <div class="wrap bar">
+      <a class="product" href="./"><img src="icon.svg" width="38" height="38" alt="">pwn-term</a>
+      <button id="theme-toggle" class="rfs-btn rfs-btn-ghost square" aria-label="Light mode" aria-pressed="false" type="button">
+        <svg class="rfs-icon" aria-hidden="true"><use href="rfs-icons.svg#rfs-i-sun"></use></svg><svg class="rfs-icon" aria-hidden="true"><use href="rfs-icons.svg#rfs-i-moon"></use></svg>
+      </button>
+    </div>
+  </header>
+  <main class="rfs-scroll-region" id="page-scroll">
+    <section class="hero missing">
+      <div class="landscape" aria-hidden="true"></div>
+      <div class="wrap">
+        <div class="lead">
+          <p class="eyebrow"><span class="slats" aria-hidden="true"></span>Error 404</p>
+          <h1>Page not found</h1>
+          <p class="summary">This address doesn’t match a page in pwn-term.</p>
+          <div class="actions">
+            <a class="rfs-btn rfs-btn-beacon" href="./"><svg class="rfs-icon" aria-hidden="true"><use href="rfs-icons.svg#rfs-i-arrow-left"></use></svg>Back to pwn-term</a>
+            <a class="rfs-btn rfs-btn-outline" href="./#downloads">Downloads</a>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+</body>
+</html>

@@ -1,7 +1,7 @@
 {
   "name": "pwn-term",
   "short_name": "pwn-term",
-  "description": "Cross-platform native terminal for the pwn-broker suite",
+  "description": "Native terminal with split panes for Windows and Linux",
   "start_url": "./",
   "display": "standalone",
   "background_color": "#050507",

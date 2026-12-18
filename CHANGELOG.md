@@ -2,6 +2,14 @@
 
 All notable changes to `pwn-term` are documented in this file.
 
+## Unreleased
+
+- The native title bar uses the new folded prompt icon. Tab controls share a
+  common baseline and compact labels leave more room for the active tab.
+- The status bar shows the palette shortcut that works with either Ctrl+K setting.
+- The project page adds an interactive layout preview, a visible shortcut guide
+  and separate downloads for each platform.
+
 ## 0.1.0 (2026-12-18)
 
 ### Terminal & Platform Backends

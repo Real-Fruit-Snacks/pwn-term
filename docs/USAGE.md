@@ -2,6 +2,34 @@
 
 Native cross-platform terminal built for `pwn-broker`, `pwn-playbooks`, `pwn-shop`, and `pwn-report`.
 
+## Desktop setup
+
+[Download pwn-term](https://real-fruit-snacks.github.io/pwn-term/#downloads) for
+Windows 11 or Linux on x86-64. Extract the archive and open a shell in the folder
+that contains the executable. Linux requires a graphical desktop.
+
+On Windows, use PowerShell.
+
+```powershell
+.\pwn-term.exe --backend local
+```
+
+On Linux, use your shell.
+
+```sh
+./pwn-term --backend local
+```
+
+Press **Ctrl+Shift+D** for a side-by-side split or **Ctrl+Shift+E** to stack
+the panes. **Ctrl+Shift+Z** switches between the focused pane and the full
+layout. **Ctrl+Shift+P** always opens the palette.
+
+If the command cannot be found, check that you are in the extracted folder.
+To run it from elsewhere, add that folder to your PATH. To update, close the
+app and extract the new version into a separate folder. To uninstall, remove
+the program folder and its PATH entry. Keep any configuration and recordings
+you want to reuse. See [configuration](CONFIGURATION.md) for the file locations.
+
 ## Launch & Backends
 
 ```sh
