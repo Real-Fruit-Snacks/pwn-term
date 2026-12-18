@@ -117,6 +117,9 @@ pub enum Command {
         /// Output machine-readable JSON.
         #[arg(long = "json")]
         json: bool,
+        /// Include plaintext credentials when filling `<Pass>`/`<Hash>` placeholders (masked by default).
+        #[arg(long = "include-secrets")]
+        include_secrets: bool,
     },
     /// Print the active default or custom config path and effective TOML configuration.
     Config {

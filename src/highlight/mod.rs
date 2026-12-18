@@ -109,15 +109,14 @@ impl SemanticHighlighter {
         // `self.rules` is already sorted descending by priority.
         for rule in &self.rules {
             let style = rule.resolve_style(palette);
-            for caps in rule.regex.captures_iter(row_text) {
-                // If rule uses capture group 1 (for boundary assertions like ipv4/box-target),
-                // highlight group 1; otherwise highlight the entire match (group 0).
-                let m = caps.get(1).or_else(|| caps.get(0));
-                let Some(m) = m else { continue };
-                let Some(col_start) = byte_to_col(col_by_byte, m.start()) else {
+            for m in rule.regex.find_iter(row_text) {
+                let Some((start, end)) = rule.validate_match(row_text, m.start(), m.end()) else {
                     continue;
                 };
-                let Some(col_end) = byte_end_to_col(col_by_byte, m.end()) else {
+                let Some(col_start) = byte_to_col(col_by_byte, start) else {
+                    continue;
+                };
+                let Some(col_end) = byte_end_to_col(col_by_byte, end) else {
                     continue;
                 };
                 if col_end <= col_start {
@@ -134,7 +133,7 @@ impl SemanticHighlighter {
                     col_end,
                     kind: rule.kind,
                     style,
-                    matched_text: m.as_str().to_string(),
+                    matched_text: row_text[start..end].to_string(),
                 });
             }
         }
@@ -274,5 +273,24 @@ mod tests {
         assert!(spans
             .iter()
             .any(|s| s.kind == RuleKind::IpAddress && s.matched_text == "192.168.1.10/24"));
+    }
+
+    #[test]
+    fn highlights_adjacent_ipv4_compressed_ipv6_and_bracketed_ipv6_urls() {
+        let palette = Palette::cyclorama_dawn();
+        let mut hl = SemanticHighlighter::new(HighlightConfig::default(), None);
+
+        let line = "10.0.0.1 10.0.0.2 ::1 2001:db8::1 http://[2001:db8::1]:8080/wsman.";
+        let (text, map) = row_from_str(line);
+        let spans = hl.scan_row(&text, &map, &palette);
+        let matches: Vec<(RuleKind, &str)> = spans
+            .iter()
+            .map(|s| (s.kind, s.matched_text.as_str()))
+            .collect();
+        assert!(matches.contains(&(RuleKind::IpAddress, "10.0.0.1")));
+        assert!(matches.contains(&(RuleKind::IpAddress, "10.0.0.2")));
+        assert!(matches.contains(&(RuleKind::IpAddress, "::1")));
+        assert!(matches.contains(&(RuleKind::IpAddress, "2001:db8::1")));
+        assert!(matches.contains(&(RuleKind::Url, "http://[2001:db8::1]:8080/wsman")));
     }
 }

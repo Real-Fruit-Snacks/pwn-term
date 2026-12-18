@@ -77,6 +77,16 @@ impl Default for FontConfig {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum Osc52Policy {
+    /// Ignore remote OSC 52 clipboard writes (safe default for untrusted lab hosts).
+    #[default]
+    Disabled,
+    /// Allow OSC 52 clipboard writes only from the currently focused pane (max 64 KiB).
+    FocusedOnly,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct WindowConfig {
@@ -85,6 +95,7 @@ pub struct WindowConfig {
     pub scrollback_lines: usize,
     pub copy_on_select: bool,
     pub padding_px: u32,
+    pub osc52_clipboard: Osc52Policy,
 }
 
 impl Default for WindowConfig {
@@ -95,6 +106,7 @@ impl Default for WindowConfig {
             scrollback_lines: 10_000,
             copy_on_select: false,
             padding_px: 8,
+            osc52_clipboard: Osc52Policy::Disabled,
         }
     }
 }

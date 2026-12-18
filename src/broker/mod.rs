@@ -157,17 +157,16 @@ fn default_ipc_endpoint(paths: &BrokerPaths) -> Option<IpcEndpoint> {
 fn snapshot_changed(a: &BrokerSnapshot, b: &BrokerSnapshot) -> bool {
     a.broker_available != b.broker_available
         || a.ipc_connected != b.ipc_connected
-        || a.active_box.as_ref().map(|x| (&x.id, &x.last_target, x.tools.len()))
-            != b.active_box.as_ref().map(|x| (&x.id, &x.last_target, x.tools.len()))
-        || a.targets.len() != b.targets.len()
-        || a.creds.len() != b.creds.len()
-        || a.vpn.address != b.vpn.address
-        || a.vpn.running != b.vpn.running
-        || a.serve.as_ref().map(|s| (s.pid, s.offered.len()))
-            != b.serve.as_ref().map(|s| (s.pid, s.offered.len()))
-        || a.scans.len() != b.scans.len()
-        || a.recordings.len() != b.recordings.len()
-        || a.playbooks.len() != b.playbooks.len()
+        || a.active_box != b.active_box
+        || a.targets != b.targets
+        || a.creds != b.creds
+        || a.vpn != b.vpn
+        || a.serve != b.serve
+        || a.scans != b.scans
+        || a.recordings != b.recordings
+        || a.playbooks != b.playbooks
+        || a.active_tool_count != b.active_tool_count
+        || a.last_error != b.last_error
 }
 
 /// Synchronously read a full `pwn-broker` state snapshot from disk (and optional IPC).

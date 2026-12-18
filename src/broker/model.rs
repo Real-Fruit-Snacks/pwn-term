@@ -6,13 +6,13 @@ use std::path::PathBuf;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FlagInfo {
     pub value: String,
     pub at: Option<DateTime<Utc>>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BoxToolRecord {
     pub name: String,
     pub version: String,
@@ -24,7 +24,7 @@ pub struct BoxToolRecord {
     pub dependency: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BoxInfo {
     pub id: String,
     pub name: String,
@@ -58,7 +58,7 @@ impl BoxInfo {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TargetInfo {
     #[serde(default)]
     pub box_id: String,
@@ -82,14 +82,15 @@ impl TargetInfo {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CredInfo {
     pub n: u32,
     #[serde(default)]
     pub username: String,
     #[serde(default)]
     pub domain: String,
-    #[serde(default)]
+    /// Never serialized to JSON/CLI status dumps so credentials cannot leak into logs or `--json` output.
+    #[serde(default, skip_serializing)]
     pub secret: String,
     #[serde(default)]
     pub kind: String,
@@ -135,37 +136,55 @@ impl CredInfo {
         }
     }
 
-    /// Ready-to-paste Impacket target specifier (`domain/user:'pass'@target` or `-hashes :hash domain/user@target`).
+    /// Ready-to-paste Impacket target specifier with every shell-sensitive component safely quoted.
     pub fn impacket_spec(&self, target_addr: &str) -> String {
-        let prefix = if self.domain.is_empty() {
-            self.username.clone()
+        let principal = if self.domain.is_empty() {
+            sanitize_shell_inline(&self.username)
         } else {
-            format!("{}/{}", self.domain, self.username)
+            format!(
+                "{}/{}",
+                sanitize_shell_inline(&self.domain),
+                sanitize_shell_inline(&self.username)
+            )
         };
+        let target = sanitize_shell_inline(target_addr);
         if self.is_hash() {
-            let hash = if self.secret.contains(':') {
-                self.secret.clone()
+            let clean_secret = sanitize_shell_inline(&self.secret);
+            let hash = if clean_secret.contains(':') {
+                clean_secret
             } else {
-                format!(":{}", self.secret)
+                format!(":{clean_secret}")
             };
-            format!("-hashes {} {}@{}", shell_single_quote(&hash), prefix, target_addr)
+            format!(
+                "-hashes {} {}",
+                shell_single_quote(&hash),
+                shell_single_quote(&format!("{principal}@{target}"))
+            )
         } else {
-            format!("{}:{}@{}", prefix, shell_single_quote(&self.secret), target_addr)
+            let full = format!("{principal}:{}@{target}", sanitize_shell_inline(&self.secret));
+            shell_single_quote(&full)
         }
     }
 }
 
-pub fn shell_single_quote(s: &str) -> String {
-    if !s.is_empty()
-        && s.chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | ':' | '@'))
-    {
-        return s.to_string();
-    }
-    format!("'{}'", s.replace('\'', "'\"'\"'"))
+/// Remove ASCII control characters (`\r`, `\n`, `\0`, ESC) before interpolating into shell commands.
+pub fn sanitize_shell_inline(s: &str) -> String {
+    s.chars().filter(|&c| !c.is_control()).collect()
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub fn shell_single_quote(s: &str) -> String {
+    let clean = sanitize_shell_inline(s);
+    if !clean.is_empty()
+        && clean
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | ':' | '@' | '/'))
+    {
+        return clean;
+    }
+    format!("'{}'", clean.replace('\'', "'\"'\"'"))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct VpnStatus {
     pub running: bool,
     pub interface: Option<String>,
@@ -174,36 +193,41 @@ pub struct VpnStatus {
     pub box_name: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ServedFile {
     /// Relative URL path starting with `/` (e.g. `/linpeas.sh` or `/chisel/chisel`).
     pub url_path: String,
     /// Full HTTP URL including the run's random secret segment.
+    #[serde(skip_serializing)]
     pub full_url: String,
     /// Filename only (e.g. `linpeas.sh`).
     pub filename: String,
     /// Ready-to-paste Linux `wget` command.
+    #[serde(skip_serializing)]
     pub linux_cmd: String,
     /// Ready-to-paste Windows PowerShell download command.
+    #[serde(skip_serializing)]
     pub windows_cmd: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ServeStatus {
     pub pid: u32,
     pub box_id: String,
     pub box_name: String,
     pub target: String,
     pub folder_posix: String,
+    #[serde(skip_serializing)]
     pub secret: String,
     pub address: String,
     pub port: u16,
     pub base_url: String,
+    #[serde(skip_serializing)]
     pub upload_url_template: String,
     pub offered: Vec<ServedFile>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScanStatus {
     pub pid: u32,
     pub box_id: String,
@@ -212,14 +236,14 @@ pub struct ScanStatus {
     pub plan: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RecordingMarker {
     pub pid: u32,
     pub target: String,
     pub cast_posix: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlaybookEntry {
     pub name: String,
     pub rel: String,
@@ -231,7 +255,7 @@ pub struct PlaybookEntry {
     pub commands: Vec<PlaybookCommand>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlaybookCommand {
     /// Nearest markdown heading / comment above the command.
     pub section: String,

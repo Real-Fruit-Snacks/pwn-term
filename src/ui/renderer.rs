@@ -184,14 +184,14 @@ pub fn render_frame(
         render_search_bar(&mut canvas, fonts, palette, width, ws_top + 8, search);
     }
 
-    // 5. Toast Notification (bottom-right above HUD)
-    if let Some(t) = toast {
-        render_toast(&mut canvas, fonts, palette, width, height - STATUS_HUD_H - 36, t);
-    }
-
-    // 6. Quick-Insert Command Palette Modal (Ctrl+K / Ctrl+Shift+P)
+    // 5. Quick-Insert Command Palette Modal (Ctrl+K / Ctrl+Shift+P)
     if palette_modal.open {
         render_palette_modal(&mut canvas, fonts, palette, width, height, palette_modal);
+    }
+
+    // 6. Toast Notification (always painted above backdrop so feedback stays legible)
+    if let Some(t) = toast {
+        render_toast(&mut canvas, fonts, palette, width, height - STATUS_HUD_H - 36, t);
     }
 
     hit
@@ -605,8 +605,14 @@ fn render_pane(
                 continue;
             }
             let selected = selection.is_some_and(|sel| sel.contains_cell(&indexed, cur.point, cur.shape));
+            let zerowidth = indexed
+                .cell
+                .zerowidth()
+                .map(|zw| zw.to_vec())
+                .unwrap_or_default();
             grid_rows[r as usize][c] = CellDraw {
                 ch: indexed.cell.c,
+                zerowidth,
                 fg: indexed.cell.fg,
                 bg: indexed.cell.bg,
                 flags: indexed.cell.flags,
@@ -823,8 +829,7 @@ fn render_pane(
 
             // Glyph / geometric box drawing
             let ch = cell.ch;
-            if ch != ' '
-                && ch != '\0'
+            if ((ch != ' ' && ch != '\0') || !cell.zerowidth.is_empty())
                 && !cell.flags.contains(CellFlags::HIDDEN)
                 && !canvas.draw_box_or_block(ch, px, py, cw, ch_h, fg)
             {
@@ -833,14 +838,43 @@ fn render_pane(
                 } else {
                     FontFace::MonoRegular
                 };
-                let glyph = fonts.rasterize(face, ch, metrics.font_px);
-                canvas.draw_glyph(
-                    px,
-                    py + metrics.baseline,
-                    &glyph,
-                    fg,
-                    (outer.x + outer.w) as i32,
-                );
+                // Compose common Latin base + combining diacritic (e.g. `e` + U+0301 -> `é`) when available;
+                // otherwise draw base plus any combining marks centered over the cell.
+                let (drawn_base, rest_zw): (char, &[char]) =
+                    if let Some(&first_zw) = cell.zerowidth.first() {
+                        if let Some(precomposed) = compose_combining(ch, first_zw) {
+                            (precomposed, &cell.zerowidth[1..])
+                        } else {
+                            (ch, &cell.zerowidth[..])
+                        }
+                    } else {
+                        (ch, &[])
+                    };
+                if drawn_base != ' ' && drawn_base != '\0' {
+                    let glyph = fonts.rasterize(face, drawn_base, metrics.font_px);
+                    canvas.draw_glyph(
+                        px,
+                        py + metrics.baseline,
+                        &glyph,
+                        fg,
+                        (outer.x + outer.w) as i32,
+                    );
+                }
+                for &zw in rest_zw {
+                    let zg = fonts.rasterize(face, zw, metrics.font_px);
+                    let mark_pen_x = if zg.metrics.xmin < 0 {
+                        px + (cw - zg.metrics.width as i32) / 2 - zg.metrics.xmin
+                    } else {
+                        px
+                    };
+                    canvas.draw_glyph(
+                        mark_pen_x,
+                        py + metrics.baseline,
+                        &zg,
+                        fg,
+                        (outer.x + outer.w) as i32,
+                    );
+                }
             }
 
             if underline {
@@ -1553,9 +1587,10 @@ fn render_palette_modal(
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct CellDraw {
     ch: char,
+    zerowidth: Vec<char>,
     fg: VteColor,
     bg: VteColor,
     flags: CellFlags,
@@ -1566,11 +1601,78 @@ impl Default for CellDraw {
     fn default() -> Self {
         Self {
             ch: ' ',
+            zerowidth: Vec::new(),
             fg: VteColor::Named(NamedColor::Foreground),
             bg: VteColor::Named(NamedColor::Background),
             flags: CellFlags::empty(),
             selected: false,
         }
+    }
+}
+
+/// Precompose common Latin base + combining diacritic pairs into NFC characters so embedded Latin fonts
+/// render them crisply without relying on OpenType GPOS mark positioning.
+fn compose_combining(base: char, mark: char) -> Option<char> {
+    match (base, mark) {
+        // Combining acute accent U+0301
+        ('a', '\u{0301}') => Some('á'),
+        ('e', '\u{0301}') => Some('é'),
+        ('i', '\u{0301}') => Some('í'),
+        ('o', '\u{0301}') => Some('ó'),
+        ('u', '\u{0301}') => Some('ú'),
+        ('y', '\u{0301}') => Some('ý'),
+        ('A', '\u{0301}') => Some('Á'),
+        ('E', '\u{0301}') => Some('É'),
+        ('I', '\u{0301}') => Some('Í'),
+        ('O', '\u{0301}') => Some('Ó'),
+        ('U', '\u{0301}') => Some('Ú'),
+        ('Y', '\u{0301}') => Some('Ý'),
+        // Combining grave accent U+0300
+        ('a', '\u{0300}') => Some('à'),
+        ('e', '\u{0300}') => Some('è'),
+        ('i', '\u{0300}') => Some('ì'),
+        ('o', '\u{0300}') => Some('ò'),
+        ('u', '\u{0300}') => Some('ù'),
+        ('A', '\u{0300}') => Some('À'),
+        ('E', '\u{0300}') => Some('È'),
+        ('I', '\u{0300}') => Some('Ì'),
+        ('O', '\u{0300}') => Some('Ò'),
+        ('U', '\u{0300}') => Some('Ù'),
+        // Combining circumflex U+0302
+        ('a', '\u{0302}') => Some('â'),
+        ('e', '\u{0302}') => Some('ê'),
+        ('i', '\u{0302}') => Some('î'),
+        ('o', '\u{0302}') => Some('ô'),
+        ('u', '\u{0302}') => Some('û'),
+        ('A', '\u{0302}') => Some('Â'),
+        ('E', '\u{0302}') => Some('Ê'),
+        ('I', '\u{0302}') => Some('Î'),
+        ('O', '\u{0302}') => Some('Ô'),
+        ('U', '\u{0302}') => Some('Û'),
+        // Combining tilde U+0303
+        ('a', '\u{0303}') => Some('ã'),
+        ('n', '\u{0303}') => Some('ñ'),
+        ('o', '\u{0303}') => Some('õ'),
+        ('A', '\u{0303}') => Some('Ã'),
+        ('N', '\u{0303}') => Some('Ñ'),
+        ('O', '\u{0303}') => Some('Õ'),
+        // Combining diaeresis U+0308
+        ('a', '\u{0308}') => Some('ä'),
+        ('e', '\u{0308}') => Some('ë'),
+        ('i', '\u{0308}') => Some('ï'),
+        ('o', '\u{0308}') => Some('ö'),
+        ('u', '\u{0308}') => Some('ü'),
+        ('y', '\u{0308}') => Some('ÿ'),
+        ('A', '\u{0308}') => Some('Ä'),
+        ('E', '\u{0308}') => Some('Ë'),
+        ('I', '\u{0308}') => Some('Ï'),
+        ('O', '\u{0308}') => Some('Ö'),
+        ('U', '\u{0308}') => Some('Ü'),
+        ('Y', '\u{0308}') => Some('Ÿ'),
+        // Combining cedilla U+0327
+        ('c', '\u{0327}') => Some('ç'),
+        ('C', '\u{0327}') => Some('Ç'),
+        _ => None,
     }
 }
 

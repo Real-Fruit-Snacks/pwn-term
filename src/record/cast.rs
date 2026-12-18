@@ -1,7 +1,7 @@
 //! Asciicast v3 writer matching `pwn-broker`'s pinned `asciinema 3.2.1` format.
 
 use std::fs::{self, File, OpenOptions};
-use std::io::{BufWriter, Write};
+use std::io::{BufWriter, ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -35,6 +35,45 @@ pub struct CastWriter {
 }
 
 impl CastWriter {
+    /// Atomically create a unique `<YYYY-MM-DD_HHMM>[-n].cast` in `folder` using `create_new(true)`
+    /// so two concurrent recorders never overwrite each other or follow an existing symlink.
+    pub fn create_unique(
+        folder: &Path,
+        cols: u16,
+        rows: u16,
+        title: &str,
+        started_at: DateTime<Local>,
+    ) -> std::io::Result<Self> {
+        fs::create_dir_all(folder)?;
+        let stem = started_at.format("%Y-%m-%d_%H%M").to_string();
+        for n in 1u32..=9999 {
+            let name = if n == 1 {
+                stem.clone()
+            } else {
+                format!("{stem}-{n}")
+            };
+            let txt_candidate = folder.join(format!("{name}.txt"));
+            if txt_candidate.symlink_metadata().is_ok() {
+                continue;
+            }
+            let candidate = folder.join(format!("{name}.cast"));
+            match OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&candidate)
+            {
+                Ok(file) => return Self::init_file(candidate, file, cols, rows, title, started_at),
+                Err(err) if err.kind() == ErrorKind::AlreadyExists => continue,
+                Err(err) => return Err(err),
+            }
+        }
+        Err(std::io::Error::new(
+            ErrorKind::AlreadyExists,
+            "exhausted unique recording filenames for this minute",
+        ))
+    }
+
+    /// Create an asciicast v3 file at an explicit `path` using `create_new(true)` to prevent clobbering.
     pub fn create(
         path: PathBuf,
         cols: u16,
@@ -45,16 +84,22 @@ impl CastWriter {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
-        let file = OpenOptions::new()
-            .create(true)
-            .write(true)
-            .truncate(true)
-            .open(&path)?;
+        let file = OpenOptions::new().write(true).create_new(true).open(&path)?;
+        Self::init_file(path, file, cols, rows, title, started_at)
+    }
 
+    fn init_file(
+        path: PathBuf,
+        file: File,
+        cols: u16,
+        rows: u16,
+        title: &str,
+        started_at: DateTime<Local>,
+    ) -> std::io::Result<Self> {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
+            let _ = file.set_permissions(fs::Permissions::from_mode(0o600));
         }
 
         let mut writer = BufWriter::new(file);
@@ -146,7 +191,6 @@ impl CastWriter {
         let now = Instant::now();
         let delta = now.saturating_duration_since(self.last_event).as_secs_f64();
         self.last_event = now;
-        // Round to microsecond precision as asciinema 3.2.1 emits.
         let delta_rounded = (delta * 1_000_000.0).round() / 1_000_000.0;
         let line = format!(
             "[{delta_rounded:.6}, {}, {}]\n",
@@ -182,7 +226,6 @@ fn decode_streaming_utf8(input: &[u8], carry: &mut Vec<u8>) -> String {
                         rest = &after[bad_len..];
                     }
                     None => {
-                        // Incomplete UTF-8 sequence at end of chunk: carry to next read.
                         carry.extend_from_slice(after);
                         break;
                     }
@@ -206,10 +249,24 @@ mod tests {
         fs::write(&p1, b"").unwrap();
         let p2 = cast_path(tmp.path(), now);
         assert!(p2.file_name().unwrap().to_string_lossy().ends_with("-2.cast"));
-        // Also avoid colliding with an existing .txt file.
         fs::write(p2.with_extension("txt"), b"").unwrap();
         let p3 = cast_path(tmp.path(), now);
         assert!(p3.file_name().unwrap().to_string_lossy().ends_with("-3.cast"));
+    }
+
+    #[test]
+    fn create_unique_never_overwrites_concurrent_writer() {
+        let tmp = TempDir::new().unwrap();
+        let now = Local::now();
+        let mut w1 = CastWriter::create_unique(tmp.path(), 80, 24, "box a", now).unwrap();
+        let mut w2 = CastWriter::create_unique(tmp.path(), 80, 24, "box b", now).unwrap();
+        assert_ne!(w1.path(), w2.path());
+        w1.write_output(b"first\r\n").unwrap();
+        w2.write_output(b"second\r\n").unwrap();
+        w1.finish().unwrap();
+        w2.finish().unwrap();
+        assert!(fs::read_to_string(w1.path()).unwrap().contains("first"));
+        assert!(fs::read_to_string(w2.path()).unwrap().contains("second"));
     }
 
     #[test]
@@ -217,7 +274,6 @@ mod tests {
         let tmp = TempDir::new().unwrap();
         let path = tmp.path().join("test.cast");
         let mut w = CastWriter::create(path.clone(), 120, 36, "forest dc01 box-1", Local::now()).unwrap();
-        // Split a 3-byte UTF-8 character (`─` = E2 94 80) across two writes.
         w.write_output(&[b'h', b'i', b' ', 0xE2, 0x94]).unwrap();
         w.write_output(&[0x80, b'\r', b'\n']).unwrap();
         w.write_resize(100, 30).unwrap();

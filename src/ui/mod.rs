@@ -11,6 +11,7 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use alacritty_terminal::index::Side;
 use alacritty_terminal::selection::SelectionType;
 use softbuffer::{Context as SoftContext, Surface};
 use winit::application::ApplicationHandler;
@@ -20,12 +21,13 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy}
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::{Window, WindowAttributes, WindowId};
 
+use crate::broker::model::shell_single_quote;
 use crate::broker::paths::BrokerPaths;
 use crate::broker::playbooks::fill_placeholders;
 use crate::broker::BrokerWatcher;
-use crate::config::Config;
+use crate::config::{Config, Osc52Policy};
 use crate::highlight::SemanticHighlighter;
-use crate::record::short_display_path;
+use crate::record::{short_display_path, TranscriptJob};
 use crate::terminal::backend::SessionBackend;
 use crate::terminal::input;
 use crate::terminal::layout::{focus_neighbor, Rect, SplitDir, Tab};
@@ -41,7 +43,8 @@ use crate::ui::renderer::{
 #[derive(Debug, Clone)]
 pub enum AppEvent {
     Wake,
-    CopyClipboard(String),
+    CopyClipboard { pane_id: u64, text: String },
+    Toast { kind: ToastKind, message: String },
 }
 
 pub struct LaunchOptions {
@@ -96,6 +99,7 @@ struct PwnTermApp {
     dragging_pane: Option<u64>,
     last_click: Option<(Instant, u32, u32, u8)>,
     clipboard: Option<arboard::Clipboard>,
+    pending_transcripts: Vec<std::thread::JoinHandle<()>>,
 }
 
 impl PwnTermApp {
@@ -146,6 +150,37 @@ impl PwnTermApp {
             dragging_pane: None,
             last_click: None,
             clipboard: arboard::Clipboard::new().ok(),
+            pending_transcripts: Vec::new(),
+        }
+    }
+
+    fn spawn_transcript_job(&mut self, job: TranscriptJob) {
+        self.pending_transcripts.retain(|h| !h.is_finished());
+        let proxy = self.proxy.clone();
+        if let Ok(handle) = std::thread::Builder::new()
+            .name("pwn-term-casttext".into())
+            .spawn(move || match job.run() {
+                Ok(txt) => {
+                    let _ = proxy.send_event(AppEvent::Toast {
+                        kind: ToastKind::Ok,
+                        message: format!("transcript saved: {}", short_display_path(&txt)),
+                    });
+                }
+                Err(err) => {
+                    let _ = proxy.send_event(AppEvent::Toast {
+                        kind: ToastKind::Warn,
+                        message: format!("transcript failed: {err}"),
+                    });
+                }
+            })
+        {
+            self.pending_transcripts.push(handle);
+        }
+    }
+
+    fn join_pending_transcripts(&mut self) {
+        for handle in self.pending_transcripts.drain(..) {
+            let _ = handle.join();
         }
     }
 
@@ -183,10 +218,10 @@ impl PwnTermApp {
         })
     }
 
-    fn clipboard_callback(&self) -> Arc<dyn Fn(String) + Send + Sync> {
+    fn clipboard_callback(&self) -> Arc<dyn Fn(u64, String) + Send + Sync> {
         let p = self.proxy.clone();
-        Arc::new(move |text| {
-            let _ = p.send_event(AppEvent::CopyClipboard(text));
+        Arc::new(move |pane_id, text| {
+            let _ = p.send_event(AppEvent::CopyClipboard { pane_id, text });
         })
     }
 
@@ -334,15 +369,30 @@ impl PwnTermApp {
 
     fn close_pane(&mut self, pane_id: u64, event_loop: &ActiveEventLoop) {
         if let Some(pane) = self.panes.remove(&pane_id) {
-            if let Some(done) = pane.stop_recording() {
-                self.show_toast(
-                    ToastKind::Ok,
-                    format!(
-                        "saved {} ({})",
-                        short_display_path(&done.cast_path),
-                        crate::record::format_duration(done.duration_secs)
-                    ),
-                );
+            if let Some((done, job)) = pane.shutdown_and_stop_recording_deferred() {
+                if let Some(warn) = done.warning {
+                    self.show_toast(ToastKind::Warn, warn);
+                } else {
+                    let txt_note = if done.text_path.is_some() {
+                        " + .txt"
+                    } else if job.is_some() {
+                        " (rendering .txt)"
+                    } else {
+                        ""
+                    };
+                    self.show_toast(
+                        ToastKind::Ok,
+                        format!(
+                            "saved {}{} ({})",
+                            short_display_path(&done.cast_path),
+                            txt_note,
+                            crate::record::format_duration(done.duration_secs)
+                        ),
+                    );
+                }
+                if let Some(job) = job {
+                    self.spawn_transcript_job(job);
+                }
             }
         }
         // Remove pane from whichever tab owns it
@@ -370,6 +420,7 @@ impl PwnTermApp {
         if let Some(idx) = empty_tab {
             self.tabs.remove(idx);
             if self.tabs.is_empty() {
+                self.join_pending_transcripts();
                 event_loop.exit();
                 return;
             }
@@ -410,21 +461,34 @@ impl PwnTermApp {
             .get(&pid)
             .is_some_and(|p| p.recorder.is_recording());
         if is_rec {
-            if let Some(done) = self.panes.get(&pid).and_then(|p| p.stop_recording()) {
-                let txt_note = if done.text_path.is_some() {
-                    " + .txt"
+            if let Some((done, job)) = self
+                .panes
+                .get(&pid)
+                .and_then(|p| p.stop_recording_deferred())
+            {
+                if let Some(warn) = done.warning {
+                    self.show_toast(ToastKind::Warn, warn);
                 } else {
-                    ""
-                };
-                self.show_toast(
-                    ToastKind::Ok,
-                    format!(
-                        "recording saved: {}{} ({})",
-                        short_display_path(&done.cast_path),
-                        txt_note,
-                        crate::record::format_duration(done.duration_secs)
-                    ),
-                );
+                    let txt_note = if done.text_path.is_some() {
+                        " + .txt"
+                    } else if job.is_some() {
+                        " (rendering .txt)"
+                    } else {
+                        ""
+                    };
+                    self.show_toast(
+                        ToastKind::Ok,
+                        format!(
+                            "recording saved: {}{} ({})",
+                            short_display_path(&done.cast_path),
+                            txt_note,
+                            crate::record::format_duration(done.duration_secs)
+                        ),
+                    );
+                }
+                if let Some(job) = job {
+                    self.spawn_transcript_job(job);
+                }
                 self.sync_pane_sizes();
             }
         } else {
@@ -490,11 +554,18 @@ impl PwnTermApp {
     fn execute_palette_action(&mut self, action: PaletteAction) {
         match action {
             PaletteAction::InsertText(text) => {
-                // Check if any `<Placeholder>` remains — if so, ask user inline before inserting!
-                let (_, remaining) = fill_placeholders(&text, &std::collections::BTreeMap::new());
-                if !remaining.is_empty() && self.command_palette.active_playbook.is_some() {
+                self.command_palette.close();
+                if let Some(pane) = self.active_pane() {
+                    pane.paste_text(&text);
+                }
+            }
+            PaletteAction::InsertPlaybookCommand { display, real } => {
+                // Check if any `<Placeholder>` remains — if so, ask user inline while keeping masked preview.
+                let (_, remaining) = fill_placeholders(&real, &std::collections::BTreeMap::new());
+                if !remaining.is_empty() {
                     self.command_palette.placeholder_prompt = Some(PlaceholderPrompt {
-                        template: text,
+                        template: real,
+                        display_template: display,
                         pending: remaining,
                         index: 0,
                         values: std::collections::BTreeMap::new(),
@@ -505,7 +576,7 @@ impl PwnTermApp {
                 }
                 self.command_palette.close();
                 if let Some(pane) = self.active_pane() {
-                    pane.paste_text(&text);
+                    pane.paste_text(&real);
                 }
             }
             PaletteAction::RunCommand(cmd) => {
@@ -533,9 +604,10 @@ impl PwnTermApp {
                 folder_posix,
             } => {
                 self.command_palette.close();
+                let quoted = shell_single_quote(&folder_posix);
                 if let Some(pane) = self.active_pane_mut() {
                     pane.target_tag = Some(target.clone());
-                    pane.write_bytes(format!("cd '{folder_posix}'\r").as_bytes());
+                    pane.write_bytes(format!("cd {quoted}\r").as_bytes());
                 }
                 self.sync_pane_sizes();
                 self.show_toast(ToastKind::Ok, format!("pane target -> {target}"));
@@ -600,13 +672,13 @@ impl PwnTermApp {
                 self.command_palette.close();
                 let snap = self.broker.snapshot();
                 let cmd = if let Some(b) = &snap.active_box {
-                    format!("pwn-broker resume {}", b.name)
+                    format!("pwn-broker resume {}", shell_single_quote(&b.name))
                 } else {
                     "pwn-broker list".to_string()
                 };
                 self.split_active(SplitDir::Horizontal, None);
                 if let Some(pane) = self.active_pane() {
-                    pane.write_bytes(format!("{cmd}\r").as_bytes());
+                    pane.paste_text(&cmd);
                 }
             }
             PaletteAction::OpenNotesPane => {
@@ -618,11 +690,14 @@ impl PwnTermApp {
                 };
                 let note_posix = format!("{}/notes.md", b.folder_posix);
                 let vimrc_posix = format!("{}/vim/vimrc", self.broker.paths().opt_posix);
+                let cmd = format!(
+                    "vim -u {} {}",
+                    shell_single_quote(&vimrc_posix),
+                    shell_single_quote(&note_posix)
+                );
                 self.split_active(SplitDir::Horizontal, None);
                 if let Some(pane) = self.active_pane() {
-                    pane.write_bytes(
-                        format!("vim -u '{vimrc_posix}' '{note_posix}'\r").as_bytes(),
-                    );
+                    pane.paste_text(&cmd);
                 }
             }
             PaletteAction::RefreshBroker => {
@@ -1135,7 +1210,14 @@ impl PwnTermApp {
             }
 
             if info.grid_rect.contains(px, py) {
-                let col = ((px - info.grid_rect.x) / metrics.cell_w.max(1)) as usize;
+                let cw = metrics.cell_w.max(1);
+                let rel_x = px - info.grid_rect.x;
+                let col = (rel_x / cw) as usize;
+                let side = if (rel_x % cw) * 2 >= cw {
+                    Side::Right
+                } else {
+                    Side::Left
+                };
                 let row = ((py - info.grid_rect.y) / metrics.cell_h.max(1)) as usize;
 
                 // Ctrl+Click on any highlighted IP, MAC, URL, hash, or hostname -> instant copy!
@@ -1170,7 +1252,7 @@ impl PwnTermApp {
                     _ => SelectionType::Simple,
                 };
                 if let Some(pane) = self.panes.get(&info.pane_id) {
-                    pane.start_selection(col, row, sel_kind);
+                    pane.start_selection(col, row, side, sel_kind);
                     self.dragging_pane = Some(info.pane_id);
                 }
             }
@@ -1185,10 +1267,17 @@ impl PwnTermApp {
             let py = y.max(0.0) as u32;
             let metrics = self.metrics();
             if let Some(info) = self.hit_map.panes.iter().find(|p| p.pane_id == pid) {
-                let col = (px.saturating_sub(info.grid_rect.x) / metrics.cell_w.max(1)) as usize;
+                let cw = metrics.cell_w.max(1);
+                let rel_x = px.saturating_sub(info.grid_rect.x);
+                let col = (rel_x / cw) as usize;
+                let side = if (rel_x % cw) * 2 >= cw {
+                    Side::Right
+                } else {
+                    Side::Left
+                };
                 let row = (py.saturating_sub(info.grid_rect.y) / metrics.cell_h.max(1)) as usize;
                 if let Some(pane) = self.panes.get(&pid) {
-                    pane.update_selection(col, row);
+                    pane.update_selection(col, row, side);
                     self.request_redraw();
                 }
             }
@@ -1280,6 +1369,10 @@ impl ApplicationHandler<AppEvent> for PwnTermApp {
         self.apply_window_chrome_theme(self.palette.kind);
 
         // Spawn initial pane
+        if self.start_recording {
+            // Refresh broker state synchronously so `--record` lands inside the open box, not standalone.
+            let _ = self.broker.refresh_now();
+        }
         self.new_tab(self.initial_backend.clone(), self.initial_target.clone());
         if self.start_recording {
             self.toggle_recording_active();
@@ -1293,8 +1386,19 @@ impl ApplicationHandler<AppEvent> for PwnTermApp {
                 self.reap_dead_panes(event_loop);
                 self.request_redraw();
             }
-            AppEvent::CopyClipboard(text) => {
-                self.set_clipboard(&text);
+            AppEvent::CopyClipboard { pane_id, text } => {
+                // Enforce OSC 52 clipboard policy: Disabled by default; FocusedOnly checks focus & size cap.
+                const MAX_OSC52_BYTES: usize = 64 * 1024;
+                if self.config.window.osc52_clipboard == Osc52Policy::FocusedOnly
+                    && self.window_focused
+                    && self.focused_pane_id() == Some(pane_id)
+                    && text.len() <= MAX_OSC52_BYTES
+                {
+                    self.set_clipboard(&text);
+                }
+            }
+            AppEvent::Toast { kind, message } => {
+                self.show_toast(kind, message);
             }
         }
     }
@@ -1323,8 +1427,9 @@ impl ApplicationHandler<AppEvent> for PwnTermApp {
         match event {
             WindowEvent::CloseRequested => {
                 for pane in self.panes.values() {
-                    let _ = pane.stop_recording();
+                    let _ = pane.shutdown_and_stop_recording();
                 }
+                self.join_pending_transcripts();
                 event_loop.exit();
             }
             WindowEvent::Focused(f) => {

@@ -24,7 +24,7 @@ pwn-term -e vim -u /opt/pwn-broker/vim/vimrc ~/pwn-broker/active/forest/notes.md
 
 ```sh
 pwn-term status [--json]            # Inspect live pwn-broker box, targets, VPN, scans, serve, recordings
-pwn-term playbooks [name] [--json]  # List playbooks or render one with active box placeholders filled
+pwn-term playbooks [name] [--json] [--include-secrets]  # List or render playbooks (secrets masked unless --include-secrets)
 pwn-term config [--init]            # Print effective config.toml (or write starter config)
 pwn-term cast-text <file.cast>      # Render pwn-broker-compatible timed plain-text .txt copy
 ```

@@ -22,6 +22,8 @@ height = 840
 scrollback_lines = 10000
 copy_on_select = false
 padding_px = 8
+# "disabled" | "focused-only"
+osc52_clipboard = "disabled"
 
 [backend]
 # "auto" | "local" | "wsl" | "ssh"

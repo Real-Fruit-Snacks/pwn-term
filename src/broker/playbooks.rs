@@ -320,38 +320,47 @@ fn looks_like_command(line: &str) -> bool {
 }
 
 /// Build automatic placeholder substitutions from the live `pwn-broker` state.
+///
+/// When `include_secrets` is `false`, password/hash placeholders are filled with a masked
+/// indicator (`••••••••`) for display rather than exposing plaintext secrets on screen or stdout.
 pub fn build_auto_vars(
     snapshot: &BrokerSnapshot,
     pane_target: Option<&TargetInfo>,
     selected_cred: Option<&CredInfo>,
     default_lport: u16,
+    include_secrets: bool,
 ) -> BTreeMap<String, String> {
+    use crate::broker::model::sanitize_shell_inline;
     let mut vars = BTreeMap::new();
     let target = pane_target.or_else(|| snapshot.current_target());
 
     if let Some(t) = target {
         if let Some(ip) = t.ips.first() {
+            let clean = sanitize_shell_inline(ip);
             for key in ["<TargetIP>", "<Target>", "<IP>", "<RHOST>", "<DC_IP>", "<DCIP>"] {
-                vars.insert(key.to_string(), ip.clone());
+                vars.insert(key.to_string(), clean.clone());
             }
         }
         if let Some(host) = t.hostnames.first() {
+            let clean = sanitize_shell_inline(host);
             for key in ["<TargetHost>", "<Hostname>", "<Host>", "<FQDN>", "<TargetFQDN>"] {
-                vars.insert(key.to_string(), host.clone());
+                vars.insert(key.to_string(), clean.clone());
             }
-            // Infer AD domain from FQDN (e.g. `dc01.forest.htb.local` -> `forest.htb.local`,
-            // or `forest.htb.local` -> `forest.htb.local`).
-            let parts: Vec<&str> = host.split('.').collect();
+            let parts: Vec<&str> = clean.split('.').collect();
             if parts.len() >= 3 {
                 let dom = parts[1..].join(".");
                 vars.entry("<Domain>".to_string()).or_insert(dom);
             } else if parts.len() == 2 {
-                vars.entry("<Domain>".to_string()).or_insert(host.clone());
+                vars.entry("<Domain>".to_string()).or_insert(clean);
             }
         }
-        vars.insert("<TargetName>".to_string(), t.name.clone());
+        vars.insert("<TargetName>".to_string(), sanitize_shell_inline(&t.name));
         if let Some(box_info) = &snapshot.active_box {
-            let tdir = format!("{}/targets/{}", box_info.folder_posix, t.name);
+            let tdir = format!(
+                "{}/targets/{}",
+                sanitize_shell_inline(&box_info.folder_posix),
+                sanitize_shell_inline(&t.name)
+            );
             vars.insert("<TargetDir>".to_string(), tdir.clone());
             vars.insert("<LootDir>".to_string(), format!("{tdir}/loot"));
             vars.insert("<ScansDir>".to_string(), format!("{tdir}/scans"));
@@ -359,34 +368,47 @@ pub fn build_auto_vars(
     }
 
     if let Some(box_info) = &snapshot.active_box {
-        vars.insert("<BoxDir>".to_string(), box_info.folder_posix.clone());
-        vars.insert("<BoxName>".to_string(), box_info.name.clone());
+        vars.insert(
+            "<BoxDir>".to_string(),
+            sanitize_shell_inline(&box_info.folder_posix),
+        );
+        vars.insert(
+            "<BoxName>".to_string(),
+            sanitize_shell_inline(&box_info.name),
+        );
     }
 
     if let Some(vpn_ip) = &snapshot.vpn.address {
+        let clean = sanitize_shell_inline(vpn_ip);
         for key in ["<LHOST>", "<AttackerIP>", "<LocalIP>", "<TunIP>"] {
-            vars.insert(key.to_string(), vpn_ip.clone());
+            vars.insert(key.to_string(), clean.clone());
         }
     }
     vars.insert("<LPORT>".to_string(), default_lport.to_string());
 
     if let Some(cred) = selected_cred.or_else(|| snapshot.creds.first()) {
         if !cred.username.is_empty() {
+            let clean = sanitize_shell_inline(&cred.username);
             for key in ["<User>", "<Username>", "<Account>"] {
-                vars.insert(key.to_string(), cred.username.clone());
+                vars.insert(key.to_string(), clean.clone());
             }
         }
         if !cred.domain.is_empty() {
-            vars.insert("<Domain>".to_string(), cred.domain.clone());
+            vars.insert("<Domain>".to_string(), sanitize_shell_inline(&cred.domain));
         }
         if !cred.secret.is_empty() {
+            let val = if include_secrets {
+                sanitize_shell_inline(&cred.secret)
+            } else {
+                "••••••••".to_string()
+            };
             if cred.is_hash() {
                 for key in ["<Hash>", "<NTHash>", "<NTLM>"] {
-                    vars.insert(key.to_string(), cred.secret.clone());
+                    vars.insert(key.to_string(), val.clone());
                 }
             } else {
                 for key in ["<Pass>", "<Password>", "<Secret>"] {
-                    vars.insert(key.to_string(), cred.secret.clone());
+                    vars.insert(key.to_string(), val.clone());
                 }
             }
         }
@@ -395,14 +417,62 @@ pub fn build_auto_vars(
     vars
 }
 
-/// Apply `vars` to `template` and return `(filled_text, remaining_unfilled_placeholders)`.
+/// Apply `vars` to `template` with shell-quote awareness and return `(filled_text, remaining_unfilled)`.
+///
+/// Inside single-quoted segments (`'...'`), any embedded `'` in a substituted value is escaped
+/// as `'\''` so a credential or name like `O'Brien` cannot break out of the quote.
 pub fn fill_placeholders(template: &str, vars: &BTreeMap<String, String>) -> (String, Vec<String>) {
-    let mut out = template.to_string();
-    for (k, v) in vars {
-        if !v.is_empty() {
-            out = out.replace(k, v);
+    let mut out = String::with_capacity(template.len());
+    let mut in_single_quote = false;
+    let mut in_double_quote = false;
+    let bytes = template.as_bytes();
+    let mut i = 0usize;
+
+    while i < template.len() {
+        let rest = &template[i..];
+        if rest.starts_with('<') {
+            if let Some(m) = PLACEHOLDER_RE.find(rest) {
+                if m.start() == 0 {
+                    let key = m.as_str();
+                    if let Some(val) = vars.get(key).filter(|v| !v.is_empty()) {
+                        if in_single_quote {
+                            out.push_str(&val.replace('\'', "'\\''"));
+                        } else if in_double_quote {
+                            out.push_str(
+                                &val.replace('\\', "\\\\")
+                                    .replace('"', "\\\"")
+                                    .replace('$', "\\$")
+                                    .replace('`', "\\`"),
+                            );
+                        } else {
+                            out.push_str(val);
+                        }
+                    } else {
+                        out.push_str(key);
+                    }
+                    i += m.end();
+                    continue;
+                }
+            }
         }
+        let ch = rest.chars().next().expect("non-empty rest");
+        if ch == '\'' && !in_double_quote {
+            in_single_quote = !in_single_quote;
+        } else if ch == '"' && !in_single_quote {
+            in_double_quote = !in_double_quote;
+        } else if ch == '\\' && in_double_quote && i + 1 < bytes.len() {
+            out.push(ch);
+            i += 1;
+            if let Some(escaped) = template[i..].chars().next() {
+                out.push(escaped);
+                i += escaped.len_utf8();
+            }
+            continue;
+        }
+        out.push(ch);
+        i += ch.len_utf8();
     }
+
     let remaining: BTreeSet<String> = PLACEHOLDER_RE
         .find_iter(&out)
         .map(|m| m.as_str().to_string())

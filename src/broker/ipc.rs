@@ -1,17 +1,34 @@
-//! Optional co-evolved `pwn-broker` NDJSON IPC protocol.
+//! Optional co-evolved `pwn-broker` NDJSON IPC client (protocol v1).
 //!
 //! Works over a Unix domain socket (`/opt/pwn-broker/run/broker.sock`) on Linux
 //! or an explicit local TCP endpoint (e.g. `127.0.0.1:47391`) when bridged from
 //! Windows 11 to Kali WSL 2. If `pwn-broker` does not expose the socket, `pwn-term`
 //! gracefully uses on-disk state polling with zero errors.
 
-use std::io::{BufRead, BufReader, Write};
-use std::net::TcpStream;
-use std::time::Duration;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpStream, ToSocketAddrs};
+use std::sync::LazyLock;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
 pub const PROTOCOL_VERSION: u32 = 1;
+const MAX_RESPONSE_BYTES: u64 = 64 * 1024;
+const CONNECT_TIMEOUT: Duration = Duration::from_millis(500);
+const IO_TIMEOUT: Duration = Duration::from_millis(500);
+
+static CLIENT_ID: LazyLock<String> = LazyLock::new(|| {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    format!("pwn-term-{}-{:x}", std::process::id(), nanos)
+});
+
+/// Unique identifier for this `pwn-term` process so multiple instances never collide on `pane_id`.
+pub fn process_client_id() -> &'static str {
+    &CLIENT_ID
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
@@ -24,11 +41,13 @@ pub enum IpcRequest {
         target: String,
     },
     RegisterRecording {
+        client_id: String,
         pane_id: u64,
         target: String,
         cast_path: String,
     },
     UnregisterRecording {
+        client_id: String,
         pane_id: u64,
     },
     RunBrokerCommand {
@@ -49,14 +68,6 @@ pub enum IpcResponse {
     },
     Error {
         message: String,
-    },
-    OpenNote {
-        box_id: String,
-        note_path: String,
-        vimrc_path: String,
-    },
-    CloseNote {
-        box_id: String,
     },
 }
 
@@ -96,15 +107,13 @@ impl IpcEndpoint {
 
         match self {
             Self::Tcp(addr) => {
-                let mut stream = TcpStream::connect(addr).ok()?;
-                let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
-                let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
+                let sock_addr = addr.to_socket_addrs().ok()?.next()?;
+                let mut stream = TcpStream::connect_timeout(&sock_addr, CONNECT_TIMEOUT).ok()?;
+                let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
+                let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
                 stream.write_all(line.as_bytes()).ok()?;
                 stream.flush().ok()?;
-                let mut reader = BufReader::new(stream);
-                let mut resp = String::new();
-                reader.read_line(&mut resp).ok()?;
-                serde_json::from_str(&resp).ok()
+                read_bounded_response(stream)
             }
             #[cfg(unix)]
             Self::Unix(path) => {
@@ -113,14 +122,11 @@ impl IpcEndpoint {
                     return None;
                 }
                 let mut stream = UnixStream::connect(path).ok()?;
-                let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
-                let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
+                let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
+                let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
                 stream.write_all(line.as_bytes()).ok()?;
                 stream.flush().ok()?;
-                let mut reader = BufReader::new(stream);
-                let mut resp = String::new();
-                reader.read_line(&mut resp).ok()?;
-                serde_json::from_str(&resp).ok()
+                read_bounded_response(stream)
             }
         }
     }
@@ -135,6 +141,16 @@ impl IpcEndpoint {
     }
 }
 
+fn read_bounded_response<R: Read>(stream: R) -> Option<IpcResponse> {
+    let mut reader = BufReader::new(stream.take(MAX_RESPONSE_BYTES + 1));
+    let mut resp = String::new();
+    let n = reader.read_line(&mut resp).ok()?;
+    if n == 0 || (n as u64) > MAX_RESPONSE_BYTES || !resp.ends_with('\n') {
+        return None;
+    }
+    serde_json::from_str(&resp).ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -142,19 +158,33 @@ mod tests {
     #[test]
     fn ipc_messages_serialize_as_ndjson() {
         let req = IpcRequest::RegisterRecording {
+            client_id: process_client_id().to_string(),
             pane_id: 7,
             target: "dc01".into(),
             cast_path: "/home/kali/pwn-broker/active/forest/targets/dc01/recordings/2026-12-17_0532.cast".into(),
         };
         let json = serde_json::to_string(&req).unwrap();
         assert!(json.contains("\"op\":\"register_recording\""));
+        assert!(json.contains("\"client_id\":\"pwn-term-"));
         let round: IpcRequest = serde_json::from_str(&json).unwrap();
         match round {
-            IpcRequest::RegisterRecording { pane_id, target, .. } => {
+            IpcRequest::RegisterRecording {
+                client_id,
+                pane_id,
+                target,
+                ..
+            } => {
+                assert!(client_id.starts_with("pwn-term-"));
                 assert_eq!(pane_id, 7);
                 assert_eq!(target, "dc01");
             }
             _ => panic!("wrong variant"),
         }
+    }
+
+    #[test]
+    fn bounded_response_rejects_oversized_line() {
+        let huge = format!("{{\"event\":\"ok\",\"message\":\"{}\"}}\n", "a".repeat(70_000));
+        assert!(read_bounded_response(huge.as_bytes()).is_none());
     }
 }

@@ -159,7 +159,11 @@ fn run_subcommand(
             ExitCode::SUCCESS
         }
 
-        Command::Playbooks { name, json } => {
+        Command::Playbooks {
+            name,
+            json,
+            include_secrets,
+        } => {
             let snap = read_snapshot(paths, None, false, 1);
             if let Some(wanted) = name {
                 let found = snap
@@ -173,7 +177,13 @@ fn run_subcommand(
                     ));
                     return ExitCode::from(1);
                 };
-                let vars = build_auto_vars(&snap, None, None, config.broker.default_lport);
+                let vars = build_auto_vars(
+                    &snap,
+                    None,
+                    None,
+                    config.broker.default_lport,
+                    include_secrets,
+                );
                 if json {
                     let filled_cmds: Vec<_> = pb
                         .commands

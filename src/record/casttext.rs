@@ -1,20 +1,29 @@
 //! `pwn-broker`-compatible timed plain-text transcript renderer (`casttext.py` contract).
 //!
-//! Replays an asciicast v3 `.cast` file through a VT state machine (`vte::Parser`) and writes
-//! a sibling `<name>.txt` file with exact `pwn-broker` header fields, per-line timestamps
+//! Replays an asciicast v3 `.cast` file through a bounded VT state machine (`vte::Parser`) and
+//! writes a sibling `<name>.txt` file with exact `pwn-broker` header fields, per-line timestamps
 //! (`HH:MM:SS  <line>`), day-rollover dividers (`---- YYYY-MM-DD ----`), and alternate-screen
 //! markers (`[full-screen program until HH:MM:SS, see the cast]`).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, VecDeque};
 use std::fs::{self, File};
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use alacritty_terminal::vte::{Params, Parser, Perform};
 use chrono::{DateTime, Local, NaiveDate, TimeZone};
 use thiserror::Error;
 
+use crate::record::create_exclusive_temp_file;
+
 const MAX_SIZE: usize = 1000;
+/// Matches `pwn-broker/src/pwn_broker/cast.py::MAX_LINE_BYTES` (4 MiB).
+const MAX_LINE_BYTES: usize = 4 * 1024 * 1024;
+/// Hard ceiling on emitted transcript lines to prevent memory exhaustion on hostile casts.
+const MAX_TAKEN_LINES: usize = 250_000;
+/// Hard time budget per transcript render.
+const RENDER_DEADLINE: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Error)]
 pub enum CastTextError {
@@ -26,6 +35,8 @@ pub enum CastTextError {
     },
     #[error("invalid asciicast v3 header in {path}: {reason}")]
     InvalidHeader { path: PathBuf, reason: String },
+    #[error("cast {path} exceeded safety limit: {reason}")]
+    LimitExceeded { path: PathBuf, reason: String },
 }
 
 #[derive(Debug, Clone)]
@@ -43,13 +54,12 @@ struct TakenLine {
     alt_until: Option<f64>,
 }
 
-/// Lightweight VT screen specifically for timed plain-text line extraction.
-/// Mirrors `pwn-broker/src/pwn_broker/casttext.py::_TextScreen`.
+/// Bounded VT screen mirroring `pwn-broker/src/pwn_broker/casttext.py::_TextScreen`.
 struct TextScreen {
     cols: usize,
     rows: usize,
-    grid: Vec<Vec<char>>,
-    times: Vec<Option<f64>>,
+    grid: VecDeque<Vec<char>>,
+    times: VecDeque<Option<f64>>,
     wrapped: BTreeSet<usize>,
     spent: BTreeSet<usize>,
     cursor_x: usize,
@@ -64,11 +74,12 @@ struct TextScreen {
     pending: Vec<String>,
     pending_times: Vec<f64>,
     taken: Vec<TakenLine>,
+    truncated: bool,
 }
 
 struct SavedMain {
-    grid: Vec<Vec<char>>,
-    times: Vec<Option<f64>>,
+    grid: VecDeque<Vec<char>>,
+    times: VecDeque<Option<f64>>,
     wrapped: BTreeSet<usize>,
     spent: BTreeSet<usize>,
     cursor: (usize, usize),
@@ -83,8 +94,8 @@ impl TextScreen {
         Self {
             cols,
             rows,
-            grid: vec![vec![' '; cols]; rows],
-            times: vec![None; rows],
+            grid: VecDeque::from(vec![vec![' '; cols]; rows]),
+            times: VecDeque::from(vec![None; rows]),
             wrapped: BTreeSet::new(),
             spent: BTreeSet::new(),
             cursor_x: 0,
@@ -99,6 +110,7 @@ impl TextScreen {
             pending: Vec::new(),
             pending_times: Vec::new(),
             taken: Vec::new(),
+            truncated: false,
         }
     }
 
@@ -117,14 +129,24 @@ impl TextScreen {
         row[..end].iter().collect()
     }
 
+    fn row_end(&self, y: usize) -> Option<usize> {
+        self.grid.get(y)?.iter().rposition(|&c| c != ' ')
+    }
+
     fn row_has_text(&self, y: usize) -> bool {
-        self.grid
-            .get(y)
-            .is_some_and(|r| r.iter().any(|&c| c != ' '))
+        self.row_end(y).is_some()
     }
 
     fn last_text_row(&self) -> Option<usize> {
         (0..self.rows).rev().find(|&y| self.row_has_text(y))
+    }
+
+    fn push_taken(&mut self, line: TakenLine) {
+        if self.taken.len() >= MAX_TAKEN_LINES {
+            self.truncated = true;
+            return;
+        }
+        self.taken.push(line);
     }
 
     fn flush_pending(&mut self) {
@@ -133,7 +155,7 @@ impl TextScreen {
         }
         let text = self.pending.concat().trim_end_matches(' ').to_string();
         if text.is_empty() {
-            self.taken.push(TakenLine {
+            self.push_taken(TakenLine {
                 time: None,
                 text: String::new(),
                 alt_until: None,
@@ -145,7 +167,7 @@ impl TextScreen {
                 .copied()
                 .fold(None::<f64>, |acc, t| Some(acc.map_or(t, |a| a.max(t))))
                 .unwrap_or(self.now);
-            self.taken.push(TakenLine {
+            self.push_taken(TakenLine {
                 time: Some(when),
                 text,
                 alt_until: None,
@@ -193,66 +215,106 @@ impl TextScreen {
     }
 
     fn scroll_up(&mut self, top: usize, bottom: usize, count: usize) {
-        for _ in 0..count {
-            if top == 0 {
-                self.take_row(0);
-            }
-            for y in top..bottom {
-                self.grid[y] = self.grid[y + 1].clone();
-                self.times[y] = self.times[y + 1];
-            }
-            self.grid[bottom].fill(' ');
-            self.times[bottom] = None;
-
-            let move_set = |set: &BTreeSet<usize>| -> BTreeSet<usize> {
-                set.iter()
-                    .filter_map(|&y| {
-                        if y < top || y > bottom {
-                            Some(y)
-                        } else if y > top {
-                            Some(y - 1)
-                        } else {
-                            None
-                        }
-                    })
-                    .collect()
-            };
-            self.wrapped = move_set(&self.wrapped);
-            self.spent = move_set(&self.spent);
-            if top != 0 {
-                self.wrapped.remove(&top);
-            }
-            self.wrapped.remove(&(bottom + 1));
+        if top > bottom || bottom >= self.rows {
+            return;
         }
+        let region_len = bottom - top + 1;
+        let count = count.min(region_len);
+        if count == 0 {
+            return;
+        }
+        if top == 0 {
+            for y in 0..count {
+                self.take_row(y);
+            }
+        }
+        if top == 0 && bottom + 1 == self.rows {
+            // O(count) VecDeque pop/push without cloning rows.
+            for _ in 0..count {
+                let mut recycled = self.grid.pop_front().unwrap_or_else(|| vec![' '; self.cols]);
+                recycled.fill(' ');
+                self.grid.push_back(recycled);
+                self.times.pop_front();
+                self.times.push_back(None);
+            }
+        } else {
+            // Bounded O(region_len) swap rotation inside sub-region.
+            for y in top..=(bottom - count) {
+                self.grid.swap(y, y + count);
+                self.times.swap(y, y + count);
+            }
+            for y in (bottom + 1 - count)..=bottom {
+                self.grid[y].fill(' ');
+                self.times[y] = None;
+            }
+        }
+
+        let shift_set = |set: &BTreeSet<usize>| -> BTreeSet<usize> {
+            set.iter()
+                .filter_map(|&y| {
+                    if y < top || y > bottom {
+                        Some(y)
+                    } else if y >= top + count {
+                        Some(y - count)
+                    } else {
+                        None
+                    }
+                })
+                .collect()
+        };
+        self.wrapped = shift_set(&self.wrapped);
+        self.spent = shift_set(&self.spent);
+        if top != 0 {
+            self.wrapped.remove(&top);
+        }
+        self.wrapped.remove(&(bottom + 1));
     }
 
     fn scroll_down(&mut self, top: usize, bottom: usize, count: usize) {
-        for _ in 0..count {
-            for y in (top + 1..=bottom).rev() {
-                self.grid[y] = self.grid[y - 1].clone();
-                self.times[y] = self.times[y - 1];
-            }
-            self.grid[top].fill(' ');
-            self.times[top] = None;
-
-            let move_set = |set: &BTreeSet<usize>| -> BTreeSet<usize> {
-                set.iter()
-                    .filter_map(|&y| {
-                        if y < top || y > bottom {
-                            Some(y)
-                        } else if y < bottom {
-                            Some(y + 1)
-                        } else {
-                            None
-                        }
-                    })
-                    .collect()
-            };
-            self.wrapped = move_set(&self.wrapped);
-            self.spent = move_set(&self.spent);
-            self.wrapped.remove(&(top + 1));
-            self.wrapped.remove(&(bottom + 1));
+        if top > bottom || bottom >= self.rows {
+            return;
         }
+        let region_len = bottom - top + 1;
+        let count = count.min(region_len);
+        if count == 0 {
+            return;
+        }
+        if top == 0 && bottom + 1 == self.rows {
+            for _ in 0..count {
+                let mut recycled = self.grid.pop_back().unwrap_or_else(|| vec![' '; self.cols]);
+                recycled.fill(' ');
+                self.grid.push_front(recycled);
+                self.times.pop_back();
+                self.times.push_front(None);
+            }
+        } else {
+            for y in (top + count..=bottom).rev() {
+                self.grid.swap(y, y - count);
+                self.times.swap(y, y - count);
+            }
+            for y in top..(top + count) {
+                self.grid[y].fill(' ');
+                self.times[y] = None;
+            }
+        }
+
+        let shift_set = |set: &BTreeSet<usize>| -> BTreeSet<usize> {
+            set.iter()
+                .filter_map(|&y| {
+                    if y < top || y > bottom {
+                        Some(y)
+                    } else if y + count <= bottom {
+                        Some(y + count)
+                    } else {
+                        None
+                    }
+                })
+                .collect()
+        };
+        self.wrapped = shift_set(&self.wrapped);
+        self.spent = shift_set(&self.spent);
+        self.wrapped.remove(&(top + count));
+        self.wrapped.remove(&(bottom + 1));
     }
 
     fn newline(&mut self, from_wrap: bool) {
@@ -268,14 +330,29 @@ impl TextScreen {
         }
     }
 
+    /// Mirrors `pwn-broker/src/pwn_broker/casttext.py::_TextScreen.resize`:
+    /// before narrowing columns, captures rows that would lose text so content is never truncated.
     fn resize(&mut self, new_cols: usize, new_rows: usize) {
         let new_cols = new_cols.clamp(1, MAX_SIZE);
         let new_rows = new_rows.clamp(1, MAX_SIZE);
+        if new_cols < self.cols && !self.alternate {
+            if let Some(mut last) = (0..self.rows)
+                .rev()
+                .find(|&y| self.row_end(y).is_some_and(|end| end >= new_cols))
+            {
+                while last + 1 < self.rows && self.wrapped.contains(&(last + 1)) {
+                    last += 1;
+                }
+                self.take_and_clear(last + 1);
+            }
+        }
         if new_rows < self.rows && !self.alternate {
-            self.take_rows(self.rows - new_rows);
             let drop = self.rows - new_rows;
-            self.grid.drain(0..drop);
-            self.times.drain(0..drop);
+            self.take_rows(drop);
+            for _ in 0..drop {
+                self.grid.pop_front();
+                self.times.pop_front();
+            }
             self.cursor_y = self.cursor_y.saturating_sub(drop);
             self.wrapped = self
                 .wrapped
@@ -288,8 +365,10 @@ impl TextScreen {
                 .filter_map(|&y| y.checked_sub(drop))
                 .collect();
         } else if new_rows > self.rows {
-            self.grid.resize(new_rows, vec![' '; new_cols]);
-            self.times.resize(new_rows, None);
+            for _ in self.rows..new_rows {
+                self.grid.push_back(vec![' '; new_cols]);
+                self.times.push_back(None);
+            }
         }
         for row in &mut self.grid {
             row.resize(new_cols, ' ');
@@ -310,8 +389,11 @@ impl TextScreen {
         let take_n = if self.row_has_text(y) { y + 1 } else { y };
         self.take_and_clear(take_n);
         self.saved_main = Some(SavedMain {
-            grid: std::mem::replace(&mut self.grid, vec![vec![' '; self.cols]; self.rows]),
-            times: std::mem::replace(&mut self.times, vec![None; self.rows]),
+            grid: std::mem::replace(
+                &mut self.grid,
+                VecDeque::from(vec![vec![' '; self.cols]; self.rows]),
+            ),
+            times: std::mem::replace(&mut self.times, VecDeque::from(vec![None; self.rows])),
             wrapped: std::mem::take(&mut self.wrapped),
             spent: std::mem::take(&mut self.spent),
             cursor: (self.cursor_x, self.cursor_y),
@@ -345,20 +427,20 @@ impl TextScreen {
             }
         }
         self.flush_pending();
-        self.taken.push(TakenLine {
+        self.push_taken(TakenLine {
             time: Some(self.alt_since),
             text: String::new(),
             alt_until: Some(until),
         });
     }
 
-    fn finish(mut self, last_elapsed: f64) -> Vec<TakenLine> {
+    fn finish(mut self, last_elapsed: f64) -> (Vec<TakenLine>, bool) {
         if self.alternate {
             self.leave_alternate(last_elapsed);
         }
         self.take_rows(self.rows);
         self.flush_pending();
-        self.taken
+        (self.taken, self.truncated)
     }
 }
 
@@ -379,16 +461,15 @@ impl Perform for TextScreen {
 
     fn execute(&mut self, byte: u8) {
         match byte {
-            0x08 => self.cursor_x = self.cursor_x.saturating_sub(1), // BS
+            0x08 => self.cursor_x = self.cursor_x.saturating_sub(1),
             0x09 => {
-                // TAB
                 let next = ((self.cursor_x / 8) + 1) * 8;
                 self.cursor_x = next.min(self.cols - 1);
             }
             0x0A..=0x0C => {
                 self.newline(false);
             }
-            0x0D => self.cursor_x = 0, // CR
+            0x0D => self.cursor_x = 0,
             _ => {}
         }
     }
@@ -411,16 +492,16 @@ impl Perform for TextScreen {
         let private = intermediates.first() == Some(&b'?');
 
         match action {
-            'A' => self.cursor_y = self.cursor_y.saturating_sub(p(0, 1)),
-            'B' | 'e' => self.cursor_y = (self.cursor_y + p(0, 1)).min(self.rows - 1),
-            'C' | 'a' => self.cursor_x = (self.cursor_x + p(0, 1)).min(self.cols - 1),
-            'D' => self.cursor_x = self.cursor_x.saturating_sub(p(0, 1)),
+            'A' => self.cursor_y = self.cursor_y.saturating_sub(p(0, 1).min(self.rows)),
+            'B' | 'e' => self.cursor_y = (self.cursor_y + p(0, 1).min(self.rows)).min(self.rows - 1),
+            'C' | 'a' => self.cursor_x = (self.cursor_x + p(0, 1).min(self.cols)).min(self.cols - 1),
+            'D' => self.cursor_x = self.cursor_x.saturating_sub(p(0, 1).min(self.cols)),
             'E' => {
-                self.cursor_y = (self.cursor_y + p(0, 1)).min(self.rows - 1);
+                self.cursor_y = (self.cursor_y + p(0, 1).min(self.rows)).min(self.rows - 1);
                 self.cursor_x = 0;
             }
             'F' => {
-                self.cursor_y = self.cursor_y.saturating_sub(p(0, 1));
+                self.cursor_y = self.cursor_y.saturating_sub(p(0, 1).min(self.rows));
                 self.cursor_x = 0;
             }
             'G' | '`' => self.cursor_x = p(0, 1).saturating_sub(1).min(self.cols - 1),
@@ -442,7 +523,9 @@ impl Perform for TextScreen {
                         for row in &mut self.grid {
                             row.fill(' ');
                         }
-                        self.times.fill(None);
+                        for t in &mut self.times {
+                            *t = None;
+                        }
                         self.wrapped.clear();
                         self.spent.clear();
                     }
@@ -504,7 +587,7 @@ impl Perform for TextScreen {
                 }
             }
             'X' => {
-                let n = p(0, 1);
+                let n = p(0, 1).min(self.cols);
                 let y = self.cursor_y;
                 let start = self.cursor_x.min(self.cols);
                 let end = (start + n).min(self.cols);
@@ -513,7 +596,7 @@ impl Perform for TextScreen {
                 }
             }
             'P' => {
-                let n = p(0, 1);
+                let n = p(0, 1).min(self.cols);
                 let y = self.cursor_y;
                 let x = self.cursor_x.min(self.cols);
                 let end = (x + n).min(self.cols);
@@ -524,7 +607,8 @@ impl Perform for TextScreen {
                 let n = p(0, 1).min(self.cols);
                 let y = self.cursor_y;
                 let x = self.cursor_x.min(self.cols);
-                for _ in 0..n {
+                let insert_n = n.min(self.cols.saturating_sub(x));
+                for _ in 0..insert_n {
                     self.grid[y].insert(x, ' ');
                 }
                 self.grid[y].truncate(self.cols);
@@ -599,7 +683,9 @@ impl Perform for TextScreen {
                 for row in &mut self.grid {
                     row.fill(' ');
                 }
-                self.times.fill(None);
+                for t in &mut self.times {
+                    *t = None;
+                }
                 self.wrapped.clear();
                 self.spent.clear();
                 self.cursor_x = 0;
@@ -610,25 +696,69 @@ impl Perform for TextScreen {
     }
 }
 
-/// Read an asciicast v3 `.cast` file and render its `pwn-broker`-compatible `.txt` companion.
+/// Read an asciicast v3 `.cast` file and safely write its `pwn-broker`-compatible `.txt` companion.
 pub fn write_text_copy(
     cast_path: &Path,
     box_name: &str,
     box_id: &str,
     target: &str,
 ) -> Result<PathBuf, CastTextError> {
-    let text = render_text_copy(cast_path, box_name, box_id, target)?;
     let out_path = cast_path.with_extension("txt");
-    let tmp_path = cast_path.with_extension("txt.tmp");
-    fs::write(&tmp_path, text.as_bytes()).map_err(|source| CastTextError::Io {
-        path: tmp_path.clone(),
-        source,
-    })?;
-    fs::rename(&tmp_path, &out_path).map_err(|source| CastTextError::Io {
-        path: out_path.clone(),
-        source,
-    })?;
+    if let Ok(meta) = fs::symlink_metadata(&out_path) {
+        if !meta.file_type().is_file() {
+            return Err(CastTextError::InvalidHeader {
+                path: out_path,
+                reason: "destination transcript path is a symlink or non-regular file".into(),
+            });
+        }
+    }
+    let text = render_text_copy(cast_path, box_name, box_id, target)?;
+    let parent = out_path.parent().unwrap_or_else(|| Path::new("."));
+    let (tmp_path, mut tmp_file) =
+        create_exclusive_temp_file(parent, "casttext").map_err(|source| CastTextError::Io {
+            path: parent.to_path_buf(),
+            source,
+        })?;
+    if let Err(source) = tmp_file.write_all(text.as_bytes()).and_then(|()| tmp_file.flush()) {
+        drop(tmp_file);
+        let _ = fs::remove_file(&tmp_path);
+        return Err(CastTextError::Io {
+            path: tmp_path,
+            source,
+        });
+    }
+    drop(tmp_file);
+    if let Err(source) = fs::rename(&tmp_path, &out_path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(CastTextError::Io {
+            path: out_path,
+            source,
+        });
+    }
     Ok(out_path)
+}
+
+/// Read one newline-terminated line bounded to `MAX_LINE_BYTES`.
+fn read_bounded_line<R: BufRead>(
+    reader: &mut R,
+    buf: &mut Vec<u8>,
+    cast_path: &Path,
+) -> Result<usize, CastTextError> {
+    buf.clear();
+    let n = reader
+        .take((MAX_LINE_BYTES + 1) as u64)
+        .read_until(b'\n', buf)
+        .map_err(|source| CastTextError::Io {
+            path: cast_path.to_path_buf(),
+            source,
+        })?;
+    if n > MAX_LINE_BYTES {
+        return Err(CastTextError::LimitExceeded {
+            path: cast_path.to_path_buf(),
+            reason: format!("line exceeds {} MiB limit", MAX_LINE_BYTES / (1024 * 1024)),
+        });
+    }
+    Ok(n)
 }
 
 /// Render the full plain-text content for `cast_path` into a String.
@@ -638,37 +768,37 @@ pub fn render_text_copy(
     box_id: &str,
     target: &str,
 ) -> Result<String, CastTextError> {
+    let deadline = Instant::now() + RENDER_DEADLINE;
     let file = File::open(cast_path).map_err(|source| CastTextError::Io {
         path: cast_path.to_path_buf(),
         source,
     })?;
     let mut reader = BufReader::new(file);
-    let mut first_line = String::new();
-    reader
-        .read_line(&mut first_line)
-        .map_err(|source| CastTextError::Io {
-            path: cast_path.to_path_buf(),
-            source,
-        })?;
+    let mut raw_line = Vec::new();
+    read_bounded_line(&mut reader, &mut raw_line, cast_path)?;
+    let first_line = String::from_utf8_lossy(&raw_line).into_owned();
     let header = parse_header(cast_path, &first_line)?;
 
     let mut screen = TextScreen::new(header.cols, header.rows);
     let mut parser: Parser = Parser::new();
     let mut elapsed = 0.0f64;
+    let mut events_seen = 0u64;
 
-    let mut line = String::new();
     loop {
-        line.clear();
-        let n = reader.read_line(&mut line).map_err(|source| CastTextError::Io {
-            path: cast_path.to_path_buf(),
-            source,
-        })?;
+        if events_seen.is_multiple_of(64) && Instant::now() > deadline {
+            return Err(CastTextError::LimitExceeded {
+                path: cast_path.to_path_buf(),
+                reason: "transcript render exceeded time budget".into(),
+            });
+        }
+        let n = read_bounded_line(&mut reader, &mut raw_line, cast_path)?;
         if n == 0 {
             break;
         }
-        if !line.ends_with('\n') {
+        if !raw_line.ends_with(b"\n") {
             break; // incomplete tail line while recording is still active
         }
+        let line = String::from_utf8_lossy(&raw_line);
         let trimmed = line.trim();
         if trimmed.is_empty() || trimmed.starts_with('#') {
             continue;
@@ -696,9 +826,18 @@ pub fn render_text_copy(
         }
         elapsed += interval;
         screen.now = elapsed;
+        events_seen += 1;
 
         if code == "o" {
-            parser.advance(&mut screen, data.as_bytes());
+            for chunk in data.as_bytes().chunks(4096) {
+                if Instant::now() > deadline {
+                    return Err(CastTextError::LimitExceeded {
+                        path: cast_path.to_path_buf(),
+                        reason: "transcript render exceeded time budget".into(),
+                    });
+                }
+                parser.advance(&mut screen, chunk);
+            }
         } else if code == "r" {
             if let Some((c, r)) = parse_resize(data) {
                 screen.resize(c, r);
@@ -706,7 +845,7 @@ pub fn render_text_copy(
         }
     }
 
-    let taken = screen.finish(elapsed);
+    let (taken, truncated) = screen.finish(elapsed);
     let cast_name = cast_path
         .file_name()
         .map(|n| n.to_string_lossy().to_string())
@@ -749,6 +888,9 @@ pub fn render_text_copy(
             out.push_str(&format!("{stamp}  {}\n", row.text));
         }
     }
+    if truncated {
+        out.push_str("[transcript truncated at safety line limit; replay plays the cast]\n");
+    }
 
     Ok(out)
 }
@@ -772,16 +914,18 @@ fn parse_header(path: &Path, first_line: &str) -> Result<CastHeader, CastTextErr
     let cols = term
         .get("cols")
         .and_then(|v| v.as_u64())
+        .filter(|&v| (1..=MAX_SIZE as u64).contains(&v))
         .ok_or_else(|| CastTextError::InvalidHeader {
             path: path.to_path_buf(),
-            reason: "missing term.cols".into(),
+            reason: "missing or out-of-range term.cols".into(),
         })? as usize;
     let rows = term
         .get("rows")
         .and_then(|v| v.as_u64())
+        .filter(|&v| (1..=MAX_SIZE as u64).contains(&v))
         .ok_or_else(|| CastTextError::InvalidHeader {
             path: path.to_path_buf(),
-            reason: "missing term.rows".into(),
+            reason: "missing or out-of-range term.rows".into(),
         })? as usize;
     let timestamp = val.get("timestamp").and_then(|v| v.as_i64());
     let title = val
@@ -838,7 +982,6 @@ mod tests {
         let mut w = CastWriter::create(cast.clone(), 80, 24, "forest dc01 box-1", Local::now()).unwrap();
         w.write_output(b"\x1b[32m$ nmap -sV 10.10.10.161\x1b[0m\r\n").unwrap();
         w.write_output(b"445/tcp open microsoft-ds\r\n").unwrap();
-        // Simulate vim entering & leaving alternate screen
         w.write_output(b"\x1b[?1049hVIM SCREEN\x1b[?1049l").unwrap();
         w.write_output(b"done\r\n").unwrap();
         w.finish().unwrap();
@@ -852,5 +995,38 @@ mod tests {
         assert!(rendered.contains("445/tcp open microsoft-ds"));
         assert!(rendered.contains("[full-screen program until "));
         assert!(rendered.contains("done"));
+    }
+
+    #[test]
+    fn narrowing_resize_preserves_full_line_content() {
+        let tmp = TempDir::new().unwrap();
+        let cast = tmp.path().join("resize.cast");
+        let mut w = CastWriter::create(cast.clone(), 10, 5, "forest dc01", Local::now()).unwrap();
+        w.write_output(b"abcdefghij").unwrap();
+        w.write_resize(5, 5).unwrap();
+        w.write_output(b"after\r\n").unwrap();
+        w.finish().unwrap();
+
+        let rendered = render_text_copy(&cast, "forest", "box-1", "dc01").unwrap();
+        assert!(
+            rendered.contains("abcdefghij"),
+            "expected full line preserved on narrow resize, got:\n{rendered}"
+        );
+        assert!(rendered.contains("after"));
+    }
+
+    #[test]
+    fn huge_csi_scroll_count_is_bounded_and_fast() {
+        let tmp = TempDir::new().unwrap();
+        let cast = tmp.path().join("scroll.cast");
+        let mut w = CastWriter::create(cast.clone(), 80, 24, "forest dc01", Local::now()).unwrap();
+        w.write_output(b"hello\r\n\x1b[999999S\x1b[999999Tworld\r\n").unwrap();
+        w.finish().unwrap();
+
+        let start = Instant::now();
+        let rendered = render_text_copy(&cast, "forest", "box-1", "dc01").unwrap();
+        assert!(start.elapsed() < Duration::from_secs(2));
+        assert!(rendered.contains("hello"));
+        assert!(rendered.contains("world"));
     }
 }

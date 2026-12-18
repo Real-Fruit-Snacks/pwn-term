@@ -5,7 +5,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::broker::model::{BrokerSnapshot, TargetInfo};
+use crate::broker::model::{shell_single_quote, BrokerSnapshot, TargetInfo};
 use crate::broker::playbooks::{build_auto_vars, fill_placeholders};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -46,6 +46,8 @@ impl PaletteCategory {
 pub enum PaletteAction {
     /// Insert text directly into the active terminal pane (without trailing newline).
     InsertText(String),
+    /// Insert a playbook command that keeps a masked display template separate from the real payload.
+    InsertPlaybookCommand { display: String, real: String },
     /// Insert a command and press Enter in the active pane.
     RunCommand(String),
     /// Copy text to system clipboard.
@@ -104,6 +106,7 @@ pub enum BadgeKind {
 #[derive(Debug, Clone)]
 pub struct PlaceholderPrompt {
     pub template: String,
+    pub display_template: String,
     pub pending: Vec<String>,
     pub index: usize,
     pub values: BTreeMap<String, String>,
@@ -126,7 +129,7 @@ impl PlaceholderPrompt {
                 self.current_input.clone(),
             );
         }
-        fill_placeholders(&self.template, &merged).0
+        fill_placeholders(&self.display_template, &merged).0
     }
 
     pub fn commit_current(&mut self) -> Option<String> {
@@ -214,17 +217,26 @@ impl CommandPalette {
         let mut all = Vec::new();
 
         // If drilled into a specific playbook, show its individual commands with auto-fill!
+        // Respect `self.reveal_secrets` so plaintext credentials never leak into title/preview when masked.
         if let Some(pb_rel) = self.active_playbook.clone() {
             if let Some(pb) = snapshot.playbooks.iter().find(|p| p.rel == pb_rel) {
-                let vars = build_auto_vars(snapshot, pane_target, None, default_lport);
+                let display_vars = build_auto_vars(
+                    snapshot,
+                    pane_target,
+                    None,
+                    default_lport,
+                    self.reveal_secrets,
+                );
+                let real_vars = build_auto_vars(snapshot, pane_target, None, default_lport, true);
                 let filter = self.query.trim().to_ascii_lowercase();
                 for cmd in &pb.commands {
-                    let (filled, rem) = fill_placeholders(&cmd.command, &vars);
-                    let search_hay = format!("{} {}", cmd.section, filled);
+                    let (shown_cmd, rem) = fill_placeholders(&cmd.command, &display_vars);
+                    let (real_cmd, _) = fill_placeholders(&cmd.command, &real_vars);
+                    let search_hay = format!("{} {}", cmd.section, shown_cmd);
                     if let Some(score) = fuzzy_score(&search_hay, &filter) {
                         let subtitle = if rem.is_empty() {
                             if cmd.section.is_empty() {
-                                "ready to insert".to_string()
+                                "ready to insert (Tab toggles secret preview)".to_string()
                             } else {
                                 format!("{} · ready", cmd.section)
                             }
@@ -234,10 +246,13 @@ impl CommandPalette {
                         all.push(PaletteItem {
                             badge: "[cmd]".into(),
                             badge_kind: BadgeKind::Playbook,
-                            title: filled.clone(),
+                            title: shown_cmd.clone(),
                             subtitle,
-                            preview: filled.clone(),
-                            action: PaletteAction::InsertText(filled),
+                            preview: shown_cmd.clone(),
+                            action: PaletteAction::InsertPlaybookCommand {
+                                display: shown_cmd,
+                                real: real_cmd,
+                            },
                             score,
                         });
                     }
@@ -302,7 +317,7 @@ impl CommandPalette {
                             badge_kind: BadgeKind::Target,
                             title: format!("cd -> targets/{} & tag pane", t.name),
                             subtitle: dir.clone(),
-                            preview: format!("cd '{dir}'"),
+                            preview: format!("cd {}", shell_single_quote(&dir)),
                             action: PaletteAction::CdToTarget {
                                 target: t.name.clone(),
                                 folder_posix: dir,
@@ -371,7 +386,16 @@ impl CommandPalette {
                         preview: if self.reveal_secrets {
                             c.impacket_spec(target_addr)
                         } else {
-                            format!("{}/{} :••••••••@{}", c.domain, c.username, target_addr)
+                            format!(
+                                "{}{}:••••••••@{}",
+                                if c.domain.is_empty() {
+                                    String::new()
+                                } else {
+                                    format!("{}/", c.domain)
+                                },
+                                c.username,
+                                target_addr
+                            )
                         },
                         action: PaletteAction::InsertText(c.impacket_spec(target_addr)),
                         score: score + 11,
@@ -432,12 +456,22 @@ impl CommandPalette {
                         } else {
                             f.windows_cmd.clone()
                         };
+                        let primary_preview = if self.reveal_secrets || srv.secret.is_empty() {
+                            primary_cmd.clone()
+                        } else {
+                            primary_cmd.replace(&srv.secret, "••••••••")
+                        };
+                        let alt_preview = if self.reveal_secrets || srv.secret.is_empty() {
+                            alt_cmd.clone()
+                        } else {
+                            alt_cmd.replace(&srv.secret, "••••••••")
+                        };
                         all.push(PaletteItem {
                             badge: "[srv]".into(),
                             badge_kind: BadgeKind::Serve,
                             title: format!("Download {} ({})", f.url_path, if prefer_windows { "PowerShell" } else { "wget" }),
                             subtitle: srv.base_url.clone(),
-                            preview: primary_cmd.clone(),
+                            preview: primary_preview,
                             action: PaletteAction::InsertText(primary_cmd),
                             score: score + 15,
                         });
@@ -446,20 +480,26 @@ impl CommandPalette {
                             badge_kind: BadgeKind::Serve,
                             title: format!("Download {} ({})", f.url_path, if prefer_windows { "wget" } else { "PowerShell" }),
                             subtitle: srv.base_url.clone(),
-                            preview: alt_cmd.clone(),
+                            preview: alt_preview,
                             action: PaletteAction::InsertText(alt_cmd),
                             score: score + 10,
                         });
                     }
                 }
                 let upload_cmd = format!("curl -T <file> {}", srv.upload_url_template);
+                let upload_url_shown = if self.reveal_secrets || srv.secret.is_empty() {
+                    srv.upload_url_template.clone()
+                } else {
+                    srv.upload_url_template.replace(&srv.secret, "••••••••")
+                };
+                let upload_preview = format!("curl -T <file> {upload_url_shown}");
                 if let Some(score) = fuzzy_score("serve upload loot curl put", &needle_lower) {
                     all.push(PaletteItem {
                         badge: "[put]".into(),
                         badge_kind: BadgeKind::Serve,
                         title: "Insert loot upload command (HTTP PUT -> loot/)".into(),
-                        subtitle: srv.upload_url_template.clone(),
-                        preview: upload_cmd.clone(),
+                        subtitle: upload_url_shown,
+                        preview: upload_preview,
                         action: PaletteAction::InsertText(upload_cmd),
                         score: score + 9,
                     });
