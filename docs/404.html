@@ -15,7 +15,8 @@
       document.querySelector('meta[name="theme-color"]').content = theme === "light" ? "#F5F7F9" : "#050507";
     }
     try {
-      if (localStorage.getItem("rfs-theme") === "light") setPageTheme("light");
+      const saved = localStorage.getItem("rfs-theme") || localStorage.getItem("color-scheme");
+      if (saved === "light" || saved === "dayshift") setPageTheme("light");
     } catch {}
   </script>
   <link rel="icon" href="favicon.ico">
@@ -29,11 +30,11 @@
   <script defer src="script.js"></script>
 </head>
 <body class="rfs-shell">
-  <header class="rfs-shell-header">
-    <div class="wrap bar">
-      <a class="product" href="./"><img src="icon.svg" width="38" height="38" alt="">pwn-term</a>
-      <button id="theme-toggle" class="rfs-btn rfs-btn-ghost square" aria-label="Light mode" aria-pressed="false" type="button">
-        <svg class="rfs-icon" aria-hidden="true"><use href="rfs-icons.svg#rfs-i-sun"></use></svg><svg class="rfs-icon" aria-hidden="true"><use href="rfs-icons.svg#rfs-i-moon"></use></svg>
+  <header class="rfs-shell-header pwn-top">
+    <div class="pwn-bar">
+      <a class="pwn-product" href="./"><img src="icon.svg" width="38" height="38" alt="">pwn-term</a>
+      <button class="pwn-key pwn-mode" type="button" aria-label="Light mode" aria-pressed="false" hidden>
+        <svg class="rfs-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="rfs-icons.svg#rfs-i-sun"></use></svg><svg class="rfs-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="rfs-icons.svg#rfs-i-moon"></use></svg>
       </button>
     </div>
   </header>

@@ -1,57 +1,83 @@
+// Pwn handbook. The five projects share one theme preference and menu.
+(() => {
+    "use strict";
+    const root = document.documentElement;
+    const toggle = document.querySelector(".pwn-mode");
+    const reduced = matchMedia("(prefers-reduced-motion: reduce)");
+    function setTheme(value) {
+        const light = value === "light" || value === "dayshift";
+        const theme = light ? "light" : "dark";
+        root.dataset.theme = theme;
+        document.querySelector('meta[name="color-scheme"]').content = theme;
+        document.querySelector('meta[name="theme-color"]').content = light ? "#F5F7F9" : "#050507";
+        toggle.setAttribute("aria-pressed", String(light));
+        toggle.title = light ? "Switch to dark mode" : "Switch to light mode";
+    }
+    function restoreTheme() {
+        try {
+            setTheme(localStorage.getItem("rfs-theme") || localStorage.getItem("color-scheme"));
+        } catch {
+            setTheme(root.dataset.theme);
+        }
+    }
+    restoreTheme();
+    toggle.hidden = false;
+    addEventListener("storage", event => {
+        if (event.key === null || event.key === "rfs-theme" || event.key === "color-scheme") restoreTheme();
+    });
+    addEventListener("pageshow", event => { if (event.persisted) restoreTheme(); });
+    toggle.addEventListener("click", () => {
+        const change = () => {
+            setTheme(root.dataset.theme === "light" ? "dark" : "light");
+            try {
+                localStorage.setItem("rfs-theme", root.dataset.theme);
+                localStorage.setItem("color-scheme", root.dataset.theme);
+            } catch { /* The page also works with storage blocked. */ }
+        };
+        if (reduced.matches || !document.startViewTransition) return change();
+        const bounds = toggle.getBoundingClientRect();
+        const x = bounds.left + bounds.width / 2, y = bounds.top + bounds.height / 2;
+        const radius = Math.ceil(Math.hypot(Math.max(x, innerWidth - x), Math.max(y, innerHeight - y))) + 1;
+        const transition = document.startViewTransition(change);
+        const reveal = transition.ready.then(() => root.animate(
+            { clipPath: ["circle(0px at " + x + "px " + y + "px)", "circle(" + radius + "px at " + x + "px " + y + "px)"] },
+            { duration: 520, easing: "cubic-bezier(.22,.61,.36,1)", pseudoElement: "::view-transition-new(root)" }
+        ));
+        Promise.allSettled([reveal, transition.updateCallbackDone, transition.finished]);
+    });
+    const menu = document.querySelector(".pwn-menu");
+    if (!menu) return;
+    const links = document.getElementById(menu.getAttribute("aria-controls"));
+    menu.hidden = false;
+    const close = () => menu.setAttribute("aria-expanded", "false");
+    menu.addEventListener("click", () => {
+        menu.setAttribute("aria-expanded", String(menu.getAttribute("aria-expanded") !== "true"));
+    });
+    links.addEventListener("click", close);
+    matchMedia("(max-width: 49em)").addEventListener("change", close);
+    document.addEventListener("keydown", event => {
+        if (event.key === "Escape" && menu.getAttribute("aria-expanded") === "true") {
+            close();
+            menu.focus();
+        }
+    });
+    for (const type of ["click", "focusin"]) {
+        document.addEventListener(type, event => {
+            if (!links.contains(event.target) && !menu.contains(event.target)) close();
+        });
+    }
+})();
+
 (() => {
   "use strict";
 
   const byId = id => document.getElementById(id);
   const root = document.documentElement;
-  const toggle = byId("theme-toggle");
-  function syncTheme() {
-    const light = root.dataset.theme === "light";
-    toggle.setAttribute("aria-pressed", String(light));
-    toggle.title = light ? "Switch to dark mode" : "Switch to light mode";
-  }
-  syncTheme();
-  toggle.addEventListener("click", () => {
-    const apply = () => {
-      const next = root.dataset.theme === "light" ? "dark" : "light";
-      setPageTheme(next);
-      syncTheme();
-      try { localStorage.setItem("rfs-theme", next); } catch {}
-    };
-    if (document.startViewTransition && motion.matches) document.startViewTransition(apply);
-    else apply();
-  });
-
   root.classList.add("interactive");
   if (!byId("pipeline")) return;
 
   const scroll = byId("page-scroll");
-  const menu = byId("menu");
-  const navigation = byId("navigation");
-  const motion = matchMedia("(prefers-reduced-motion: no-preference)");
-
-  function closeMenu() {
-    menu.setAttribute("aria-expanded", "false");
-  }
-
-  menu.addEventListener("click", () => {
-    menu.setAttribute("aria-expanded", String(menu.getAttribute("aria-expanded") !== "true"));
-  });
-  navigation.addEventListener("click", closeMenu);
-  new ResizeObserver(() => {
-    if (!menu.getClientRects().length) closeMenu();
-  }).observe(menu);
-  document.addEventListener("keydown", event => {
-    if (event.key === "Escape" && menu.getAttribute("aria-expanded") === "true") {
-      closeMenu();
-      menu.focus();
-    }
-  });
-  for (const type of ["click", "focusin"]) {
-    document.addEventListener(type, event => {
-      if (!navigation.contains(event.target) && !menu.contains(event.target)) closeMenu();
-    });
-  }
-
+  const navigation = byId("page-links");
   const sections = Array.from(navigation.querySelectorAll('a[href^="#"]'), link => ({
     link, section: byId(link.hash.slice(1))
   }));

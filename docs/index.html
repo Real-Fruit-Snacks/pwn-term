@@ -12,7 +12,8 @@
       document.querySelector('meta[name="theme-color"]').content = theme === "light" ? "#F5F7F9" : "#050507";
     }
     try {
-      if (localStorage.getItem("rfs-theme") === "light") setPageTheme("light");
+      const saved = localStorage.getItem("rfs-theme") || localStorage.getItem("color-scheme");
+      if (saved === "light" || saved === "dayshift") setPageTheme("light");
     } catch {}
   </script>
   <title>pwn-term · Native terminal for Windows and Linux</title>
@@ -66,26 +67,38 @@
 </head>
 <body class="rfs-shell">
   <a href="#top" class="skip">Skip to content</a>
-  <header class="rfs-shell-header">
-    <div class="wrap bar">
-      <a class="product" href="#top"><img src="icon.svg" width="38" height="38" alt="">pwn-term</a>
-      <button id="menu" class="rfs-btn rfs-btn-outline square" type="button" aria-expanded="false" aria-controls="navigation" aria-label="Navigation menu">
-        <svg class="rfs-icon" aria-hidden="true"><use href="rfs-icons.svg#rfs-i-menu"></use></svg><svg class="rfs-icon" aria-hidden="true"><use href="rfs-icons.svg#rfs-i-close"></use></svg>
-      </button>
-      <nav id="navigation" aria-label="Sections">
-        <a href="#pipeline">Preview</a>
-        <a href="#keys">Shortcuts</a>
-        <a href="#downloads">Downloads</a>
-        <a href="https://github.com/Real-Fruit-Snacks/pwn-term">GitHub <svg class="rfs-icon" aria-hidden="true"><use href="rfs-icons.svg#rfs-i-arrow-up-right"></use></svg></a>
-      </nav>
-      <button id="theme-toggle" class="rfs-btn rfs-btn-ghost square" aria-label="Light mode" aria-pressed="false" type="button">
-        <svg class="rfs-icon" aria-hidden="true"><use href="rfs-icons.svg#rfs-i-sun"></use></svg><svg class="rfs-icon" aria-hidden="true"><use href="rfs-icons.svg#rfs-i-moon"></use></svg>
-      </button>
+  <header class="rfs-shell-header pwn-top">
+    <div class="pwn-bar">
+        <a class="pwn-product" href="#handbook" aria-label="pwn-term, back to top">
+            <img src="icon.svg" width="38" height="38" alt="">pwn-term
+        </a>
+        <button type="button" class="pwn-key pwn-menu" aria-label="Page menu" aria-controls="page-links" aria-expanded="false" hidden>
+            <svg class="rfs-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="rfs-icons.svg#rfs-i-menu"></use></svg><svg class="rfs-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="rfs-icons.svg#rfs-i-close"></use></svg>
+        </button>
+        <nav class="pwn-links" id="page-links" aria-label="On this page">
+            <a href="#pipeline">Preview</a>
+            <a href="#keys">Shortcuts</a>
+            <a href="#downloads">Downloads</a>
+            <a href="https://github.com/Real-Fruit-Snacks/pwn-term">GitHub <svg class="rfs-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="rfs-icons.svg#rfs-i-arrow-up-right"></use></svg></a>
+        </nav>
+        <button type="button" class="pwn-key pwn-mode" aria-label="Light mode" aria-pressed="false" hidden>
+            <svg class="rfs-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="rfs-icons.svg#rfs-i-sun"></use></svg><svg class="rfs-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="rfs-icons.svg#rfs-i-moon"></use></svg>
+        </button>
     </div>
-  </header>
+</header>
 
   <div id="page-scroll" class="rfs-scroll-region" tabindex="-1">
-    <main id="top" tabindex="-1">
+    <nav class="pwn-switch" id="handbook" aria-label="Pwn handbook">
+    <ul class="tabs">
+        <li><a class="t-broker" href="https://real-fruit-snacks.github.io/pwn-broker/"><svg class="rfs-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="rfs-icons.svg#rfs-i-folder"></use></svg><span>Broker<small>Workspace</small></span></a></li>
+        <li><a class="t-term" href="./" aria-current="page"><svg class="rfs-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="rfs-icons.svg#rfs-i-terminal"></use></svg><span>Term<small>Terminal</small></span></a></li>
+        <li><a class="t-shop" href="https://real-fruit-snacks.github.io/pwn-shop/"><svg class="rfs-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="rfs-icons.svg#rfs-i-package"></use></svg><span>Shop<small>Packages</small></span></a></li>
+        <li><a class="t-books" href="https://real-fruit-snacks.github.io/pwn-playbooks/"><svg class="rfs-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="rfs-icons.svg#rfs-i-book"></use></svg><span>Playbooks<small>Templates</small></span></a></li>
+        <li><a class="t-report" href="https://real-fruit-snacks.github.io/pwn-report/"><svg class="rfs-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="rfs-icons.svg#rfs-i-file"></use></svg><span>Report<small>Evidence</small></span></a></li>
+    </ul>
+</nav>
+
+<main id="top" tabindex="-1">
       <section class="hero" aria-labelledby="title">
         <div class="landscape" aria-hidden="true"></div>
         <div class="wrap">

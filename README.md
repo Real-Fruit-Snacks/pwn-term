@@ -29,6 +29,12 @@ Use **Ctrl+Shift+Z** to zoom the focused pane and press it again to return.
 - Save a session as an asciicast file and a timed text transcript.
 - Work independently or show local workspace status from `pwn-broker`.
 
+## Pwn handbook
+
+[Broker](https://real-fruit-snacks.github.io/pwn-broker/) · **Term** · [Shop](https://real-fruit-snacks.github.io/pwn-shop/) · [Playbooks](https://real-fruit-snacks.github.io/pwn-playbooks/) · [Report](https://real-fruit-snacks.github.io/pwn-report/)
+
+Term works on its own. Visit [Broker](https://real-fruit-snacks.github.io/pwn-broker/) for the workspace guide.
+
 ## Documentation
 
 - [Interactive preview, shortcuts and downloads](https://real-fruit-snacks.github.io/pwn-term/)
