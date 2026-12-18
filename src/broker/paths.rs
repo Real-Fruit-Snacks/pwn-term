@@ -223,6 +223,15 @@ impl BrokerPaths {
         self.home.join("active")
     }
 
+    /// Sanitized `\\wsl.localhost\<distro>` root when WSL bridging is active.
+    pub fn wsl_root_path(&self) -> Option<PathBuf> {
+        let distro = self.wsl_distro.as_deref()?;
+        Some(PathBuf::from(format!(
+            r"\\wsl.localhost\{}",
+            sanitize_distro(distro)
+        )))
+    }
+
     /// Safely translate a POSIX path stored inside `pwn-broker` TOML/marker files
     /// (e.g. `/home/kali/pwn-broker/active/2026-11-14_htb_forest`) into a host path.
     ///
@@ -230,8 +239,7 @@ impl BrokerPaths {
     /// colons, or NUL bytes, normalizing `..` strictly inside `\\wsl.localhost\<distro>`. Returns
     /// `None` for any path that would escape WSL (such as Windows drive paths or remote UNC shares).
     pub fn try_posix_to_host(&self, posix: &str) -> Option<PathBuf> {
-        if let Some(distro) = &self.wsl_distro {
-            let root = PathBuf::from(format!(r"\\wsl.localhost\{}", sanitize_distro(distro)));
+        if let Some(root) = self.wsl_root_path() {
             return confine_posix_under_root(&root, posix);
         }
         Some(PathBuf::from(posix))
@@ -244,18 +252,18 @@ impl BrokerPaths {
         if let Some(p) = self.try_posix_to_host(posix) {
             return p;
         }
-        if let Some(distro) = &self.wsl_distro {
-            return PathBuf::from(format!(r"\\wsl.localhost\{}", sanitize_distro(distro)));
+        if let Some(root) = self.wsl_root_path() {
+            return root;
         }
         PathBuf::from(posix)
     }
 
     /// Translate a host path back into its Kali POSIX path (for recording markers / shell `cd`).
     pub fn host_to_posix(&self, host: &Path) -> String {
-        if let Some(distro) = &self.wsl_distro {
-            let prefix = format!(r"\\wsl.localhost\{distro}");
+        if let Some(root) = self.wsl_root_path() {
+            let prefix = root.to_string_lossy();
             let s = host.to_string_lossy();
-            if let Some(rest) = s.strip_prefix(&prefix) {
+            if let Some(rest) = s.strip_prefix(prefix.as_ref()) {
                 let clean = rest.replace('\\', "/");
                 return if clean.starts_with('/') {
                     clean

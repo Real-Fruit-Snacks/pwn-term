@@ -21,6 +21,13 @@ const RUN_BLOCK_END: &str = "'y";
 const FIELD_GAP: &str = "   ";
 const MAX_PLAYBOOK_DEPTH: usize = 8;
 const MAX_PLAYBOOK_FILES: usize = 512;
+const MAX_PLAYBOOK_DIRS: usize = 256;
+
+#[derive(Default)]
+struct ScanBudget {
+    files: usize,
+    dirs: usize,
+}
 
 static PLACEHOLDER_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"<[A-Z][0-9A-Za-z_-]*(?: [0-9A-Za-z_-]+)*>").expect("valid placeholder regex")
@@ -29,7 +36,9 @@ static PLACEHOLDER_RE: LazyLock<Regex> = LazyLock::new(|| {
 static END_LINE_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^END OF \S+ PLAYBOOK$").expect("valid end-line regex"));
 
-fn resolve_playbook_root(paths: &BrokerPaths, raw: &str) -> Option<PathBuf> {
+/// Resolve and validate a playbook root path without touching the filesystem.
+/// Rejects empty, non-absolute, root (`/`), and WSL distro root paths.
+pub fn validate_playbook_root(paths: &BrokerPaths, raw: &str) -> Option<PathBuf> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed == "/" {
         return None;
@@ -37,12 +46,16 @@ fn resolve_playbook_root(paths: &BrokerPaths, raw: &str) -> Option<PathBuf> {
     let host = paths.try_posix_to_host(trimmed)?;
     // Reject the filesystem root or WSL distro root itself so malformed lines never crawl the whole OS.
     host.parent()?;
-    if let Some(distro) = &paths.wsl_distro {
-        let wsl_root = PathBuf::from(format!(r"\\wsl.localhost\{distro}"));
+    if let Some(wsl_root) = paths.wsl_root_path() {
         if host == wsl_root {
             return None;
         }
     }
+    Some(host)
+}
+
+fn resolve_playbook_root(paths: &BrokerPaths, raw: &str) -> Option<PathBuf> {
+    let host = validate_playbook_root(paths, raw)?;
     if host.is_dir() {
         Some(host)
     } else {
@@ -103,9 +116,13 @@ pub fn load_playbooks(paths: &BrokerPaths) -> Vec<PlaybookEntry> {
 
     let mut out = Vec::new();
     let mut seen = BTreeSet::new();
+    let mut budget = ScanBudget::default();
     for (pkg, root) in roots {
+        if budget.files >= MAX_PLAYBOOK_FILES || budget.dirs >= MAX_PLAYBOOK_DIRS {
+            break;
+        }
         let mut files = Vec::new();
-        collect_markdown(&root, 0, &mut files);
+        collect_markdown(&root, 0, &mut budget, &mut files);
         for file in files {
             if !seen.insert(file.clone()) {
                 continue;
@@ -120,17 +137,21 @@ pub fn load_playbooks(paths: &BrokerPaths) -> Vec<PlaybookEntry> {
     out
 }
 
-fn collect_markdown(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
-    if depth > MAX_PLAYBOOK_DEPTH || out.len() >= MAX_PLAYBOOK_FILES {
+fn collect_markdown(dir: &Path, depth: usize, budget: &mut ScanBudget, out: &mut Vec<PathBuf>) {
+    if depth > MAX_PLAYBOOK_DEPTH
+        || budget.files >= MAX_PLAYBOOK_FILES
+        || budget.dirs >= MAX_PLAYBOOK_DIRS
+    {
         return;
     }
+    budget.dirs += 1;
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
     let mut items: Vec<_> = entries.flatten().collect();
     items.sort_by_key(|e| e.file_name());
     for entry in items {
-        if out.len() >= MAX_PLAYBOOK_FILES {
+        if budget.files >= MAX_PLAYBOOK_FILES || budget.dirs >= MAX_PLAYBOOK_DIRS {
             break;
         }
         let path = entry.path();
@@ -141,8 +162,9 @@ fn collect_markdown(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
             continue;
         }
         if ft.is_dir() {
-            collect_markdown(&path, depth + 1, out);
+            collect_markdown(&path, depth + 1, budget, out);
         } else if ft.is_file() && path.extension().and_then(|e| e.to_str()) == Some("md") {
+            budget.files += 1;
             out.push(path);
         }
     }
@@ -466,6 +488,7 @@ pub fn fill_placeholders(template: &str, vars: &BTreeMap<String, String>) -> (St
     let mut remaining: BTreeSet<String> = BTreeSet::new();
     let mut in_single_quote = false;
     let mut in_double_quote = false;
+    let mut pending_dq_backslash = false;
     let bytes = template.as_bytes();
     let mut i = 0usize;
 
@@ -479,6 +502,13 @@ pub fn fill_placeholders(template: &str, vars: &BTreeMap<String, String>) -> (St
                         if in_single_quote {
                             out.push_str(&val.replace('\'', "'\\''"));
                         } else if in_double_quote {
+                            // If a lone literal `\` in the template directly precedes this
+                            // double-quoted placeholder (e.g. `"<Domain>\<User>"`), emit an extra
+                            // `\` so escapes added for `val` (`\$`, `\"`, `\``, `\\`) cannot pair
+                            // with the template's `\` into `\\` and lose their escape.
+                            if pending_dq_backslash {
+                                out.push('\\');
+                            }
                             out.push_str(
                                 &val.replace('\\', "\\\\")
                                     .replace('"', "\\\"")
@@ -492,6 +522,7 @@ pub fn fill_placeholders(template: &str, vars: &BTreeMap<String, String>) -> (St
                         out.push_str(key);
                         remaining.insert(key.to_string());
                     }
+                    pending_dq_backslash = false;
                     i += m.end();
                     continue;
                 }
@@ -505,6 +536,7 @@ pub fn fill_placeholders(template: &str, vars: &BTreeMap<String, String>) -> (St
                 if matches!(next_ch, '\'' | '"' | '\\') {
                     out.push(ch);
                     out.push(next_ch);
+                    pending_dq_backslash = false;
                     i += 1 + next_ch.len_utf8();
                     continue;
                 }
@@ -514,6 +546,7 @@ pub fn fill_placeholders(template: &str, vars: &BTreeMap<String, String>) -> (St
         } else if ch == '"' && !in_single_quote {
             in_double_quote = !in_double_quote;
         }
+        pending_dq_backslash = ch == '\\' && in_double_quote;
         out.push(ch);
         i += ch.len_utf8();
     }

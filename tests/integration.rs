@@ -1142,14 +1142,72 @@ fn edge_cases_scroll_wsl_confinement_quoting_masking_and_transcript_safety() {
     assert!(bs_rem.is_empty());
     assert_eq!(bs_filled, r"echo it\'s 'a'\'';echo BENIGN;'\'''");
 
-    // Backslash before `<Placeholder>` inside double quotes (e.g. `"<Domain>\<User>"`) must NOT swallow `<`.
+    // Backslash before `<Placeholder>` inside double quotes (e.g. `"<Domain>\<User>"`) must NOT
+    // swallow `<` AND must double the lone template `\` so values starting with `$`, `` ` ``,
+    // `"`, or `\` cannot pair with it into `\\` and escape double quotes.
     let vars_dom = BTreeMap::from([
         ("<Domain>".to_string(), "corp".to_string()),
         ("<User>".to_string(), "alice".to_string()),
     ]);
     let (dom_filled, dom_rem) = fill_placeholders(r#""<Domain>\<User>""#, &vars_dom);
     assert!(dom_rem.is_empty(), "unexpected unfilled: {dom_rem:?}");
-    assert_eq!(dom_filled, r#""corp\alice""#);
+    assert_eq!(dom_filled, r#""corp\\alice""#);
+
+    for (user_val, expected_cmd) in [
+        ("$LABEL", r#""corp\\\$LABEL""#),
+        ("$(echo BENIGN_SUB)", r#""corp\\\$(echo BENIGN_SUB)""#),
+        (r#"" ; echo BENIGN_BREAK ; #"#, r#""corp\\\" ; echo BENIGN_BREAK ; #""#),
+        ("`id`", r#""corp\\\`id\`""#),
+        (r"\admin", r#""corp\\\\admin""#),
+    ] {
+        let vars_dq = BTreeMap::from([
+            ("<Domain>".to_string(), "corp".to_string()),
+            ("<User>".to_string(), user_val.to_string()),
+        ]);
+        let (dq_filled, dq_rem) = fill_placeholders(r#""<Domain>\<User>""#, &vars_dq);
+        assert!(dq_rem.is_empty(), "unexpected unfilled for {user_val}: {dq_rem:?}");
+        assert_eq!(dq_filled, expected_cmd, "bad double-quote escape for {user_val}");
+
+        // Already-doubled `\\` in the template must not get tripled.
+        let (dq2_filled, dq2_rem) = fill_placeholders(r#""<Domain>\\<User>""#, &vars_dq);
+        assert!(dq2_rem.is_empty());
+        assert_eq!(dq2_filled, expected_cmd, "bad doubled-backslash escape for {user_val}");
+    }
+
+    // `validate_playbook_root` must reject empty, root, normalized-to-root, relative, and host paths.
+    let wsl_pb_paths = BrokerPaths {
+        opt: tmp.path().join("bad_pb_opt"),
+        home: tmp.path().join("bad_pb_home"),
+        wsl_distro: Some("kali-linux".into()),
+        opt_posix: "/opt/pwn-broker".into(),
+        home_posix: "/home/kali/pwn-broker".into(),
+    };
+    for bad in [
+        "",
+        "   ",
+        "/",
+        "/.",
+        "//",
+        "/..",
+        "/a/..",
+        "relative/dir",
+        r"C:\Windows",
+        r"\\attacker.example\share",
+    ] {
+        assert!(
+            pwn_term::broker::playbooks::validate_playbook_root(&wsl_pb_paths, bad).is_none(),
+            "expected playbook root rejection for {bad:?}"
+        );
+    }
+    let valid_pb = pwn_term::broker::playbooks::validate_playbook_root(
+        &wsl_pb_paths,
+        "/opt/pwn-playbooks/notes",
+    )
+    .expect("valid POSIX playbook path must resolve");
+    assert_eq!(
+        valid_pb,
+        PathBuf::from(r"\\wsl.localhost\kali-linux\opt\pwn-playbooks\notes")
+    );
 
     // `load_playbooks` must ignore empty, bare `/`, and non-`/` notes entries under WSL bridging.
     let bad_pb_opt = tmp.path().join("bad_pb_opt");

@@ -136,41 +136,41 @@ class BrokerIpcServer:
         try:
             with conn:
                 conn.settimeout(2.0)
-                with conn.makefile("rb") as rfile, conn.makefile("w", encoding="utf-8") as wfile:
-                    while True:
-                        try:
+                try:
+                    with conn.makefile("rb") as rfile, conn.makefile("w", encoding="utf-8") as wfile:
+                        while True:
                             raw = rfile.readline(MAX_LINE_BYTES + 1)
-                        except (socket.timeout, OSError):
-                            break
-                        if not raw:
-                            break
-                        if len(raw) > MAX_LINE_BYTES or not raw.endswith(b"\n"):
-                            self._send_json(
-                                wfile,
-                                {"event": "error", "message": "request exceeds 64 KiB limit"},
-                            )
-                            break
-                        line = raw.decode("utf-8", errors="replace").strip()
-                        if not line:
-                            continue
-                        try:
-                            req = json.loads(line)
-                            if not isinstance(req, dict):
-                                raise ValueError("request must be a JSON object")
-                        except Exception as exc:
-                            # Close immediately on any malformed/non-JSON line (e.g. HTTP headers)
-                            # to prevent cross-protocol request smuggling over loopback TCP.
-                            self._send_json(
-                                wfile,
-                                {"event": "error", "message": f"invalid framing: {exc}"},
-                            )
-                            break
-                        try:
-                            resp = self._dispatch(req)
-                        except Exception as exc:
-                            resp = {"event": "error", "message": str(exc)}
-                        if not self._send_json(wfile, resp):
-                            break
+                            if not raw:
+                                break
+                            if len(raw) > MAX_LINE_BYTES or not raw.endswith(b"\n"):
+                                self._send_json(
+                                    wfile,
+                                    {"event": "error", "message": "request exceeds 64 KiB limit"},
+                                )
+                                break
+                            line = raw.decode("utf-8", errors="replace").strip()
+                            if not line:
+                                continue
+                            try:
+                                req = json.loads(line)
+                                if not isinstance(req, dict):
+                                    raise ValueError("request must be a JSON object")
+                            except Exception as exc:
+                                # Close immediately on any malformed/non-JSON line (e.g. HTTP headers)
+                                # to prevent cross-protocol request smuggling over loopback TCP.
+                                self._send_json(
+                                    wfile,
+                                    {"event": "error", "message": f"invalid framing: {exc}"},
+                                )
+                                break
+                            try:
+                                resp = self._dispatch(req)
+                            except Exception as exc:
+                                resp = {"event": "error", "message": str(exc)}
+                            if not self._send_json(wfile, resp):
+                                break
+                except (socket.timeout, OSError):
+                    pass
         finally:
             self._client_sem.release()
 
