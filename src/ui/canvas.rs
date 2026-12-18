@@ -362,7 +362,7 @@ impl<'a> Canvas<'a> {
         let s = scale.clamp(1.0, 4.0);
         let pad_x = (7.0 * s).round() as i32;
         let icon_sz = if icon.is_some() {
-            (13.0 * s).round() as u32
+            (14.0 * s).round() as u32
         } else {
             0
         };
@@ -403,7 +403,7 @@ impl<'a> Canvas<'a> {
             Some(border_override.unwrap_or(palette.badge_border)),
         );
 
-        let ascent = fonts.ui_ascent(font_size);
+        let ascent = fonts.mono_ascent(font_size);
         let baseline = y + (h + ascent) / 2 - 1;
         let inner_max = x + total_w - (4.0 * s).round() as i32;
         let mut cursor = x + pad_x;
@@ -451,8 +451,7 @@ impl<'a> Canvas<'a> {
         if ch == '—' {
             let cy = y + h / 2;
             let t = (h / 14).max(1);
-            let pad = (w / 10).max(1);
-            self.fill_rect(x + pad, cy - t / 2, (w - pad * 2).max(1), t, fg);
+            self.fill_rect(x, cy - t / 2, w.max(1), t, fg);
             return true;
         }
         let code = ch as u32;
@@ -587,7 +586,7 @@ impl<'a> Canvas<'a> {
     }
 }
 
-fn corner_inset(dy: i32, h: i32, r: i32) -> i32 {
+pub(crate) fn corner_inset(dy: i32, h: i32, r: i32) -> i32 {
     if r <= 0 {
         return 0;
     }

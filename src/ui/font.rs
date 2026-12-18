@@ -123,6 +123,13 @@ impl FontAtlas {
             .unwrap_or((size_px * 0.8) as i32)
     }
 
+    pub fn mono_ascent(&self, size_px: f32) -> i32 {
+        self.mono_regular
+            .horizontal_line_metrics(size_px)
+            .map(|lm| lm.ascent.ceil() as i32)
+            .unwrap_or((size_px * 0.78) as i32)
+    }
+
     pub fn display_ascent(&self, size_px: f32) -> i32 {
         self.display_stencil
             .horizontal_line_metrics(size_px)

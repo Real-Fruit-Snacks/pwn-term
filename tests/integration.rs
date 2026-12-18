@@ -1442,3 +1442,311 @@ fn edge_cases_scroll_wsl_confinement_quoting_masking_and_transcript_safety() {
         }
     }
 }
+
+#[test]
+fn ui_responsive_tabs_inverse_contrast_secret_masking_and_day_cli() {
+    use pwn_term::broker::model::BrokerSnapshot;
+    use pwn_term::cli::{ColorLevel, Console};
+    use pwn_term::config::HighlightConfig;
+    use pwn_term::highlight::SemanticHighlighter;
+    use pwn_term::terminal::layout::{SplitDir, Tab};
+    use pwn_term::terminal::Pane;
+    use pwn_term::theme::Palette;
+    use pwn_term::ui::font::FontAtlas;
+    use pwn_term::ui::palette::{is_secret_placeholder, CommandPalette, PlaceholderPrompt};
+    use pwn_term::ui::renderer::{render_frame, SearchState, PANE_HEADER_H, TAB_BAR_H, HORIZON_RULE_H};
+    use std::collections::{BTreeMap, HashMap};
+
+    // 1. Day CLI Truecolor inks must switch to dark-on-light calibrated RGBs (not dark-mode pastel inks).
+    let day_console = Console::with_levels(ColorLevel::Truecolor, ColorLevel::Truecolor, true);
+    let ok_line = day_console.fmt_ok("ready");
+    let warn_line = day_console.fmt_warn("caution");
+    let fail_line = day_console.fmt_fail("error");
+    let info_line = day_console.fmt_info("note");
+    let prompt_line = day_console.fmt_prompt("pwn-term status");
+    assert!(ok_line.contains("38;2;18;114;71m"), "expected Day ok ink, got {ok_line:?}");
+    assert!(warn_line.contains("38;2;136;88;0m"), "expected Day warn ink, got {warn_line:?}");
+    assert!(fail_line.contains("38;2;185;28;46m"), "expected Day fail ink, got {fail_line:?}");
+    assert!(info_line.contains("38;2;22;70;105m"), "expected Day info ink, got {info_line:?}");
+    assert!(prompt_line.contains("38;2;173;61;10m"), "expected Day accent ink, got {prompt_line:?}");
+
+    // 2. CLI binary: branded clap error (exit 2), recovery hint on missing playbook, and parseable `config` stdout.
+    let exe = env!("CARGO_BIN_EXE_pwn-term");
+    let bad_arg = std::process::Command::new(exe)
+        .arg("--nonexistent-flag-xyz")
+        .env("NO_COLOR", "1")
+        .output()
+        .unwrap();
+    assert_eq!(bad_arg.status.code(), Some(2));
+    let bad_err = String::from_utf8_lossy(&bad_arg.stderr);
+    assert!(bad_err.contains("[x]"), "expected branded [x] error: {bad_err}");
+    assert!(bad_err.contains("pwn-term --help"), "expected recovery hint: {bad_err}");
+
+    let cfg_out = std::process::Command::new(exe)
+        .arg("config")
+        .env("NO_COLOR", "1")
+        .output()
+        .unwrap();
+    assert!(cfg_out.status.success());
+    let cfg_stdout = String::from_utf8_lossy(&cfg_out.stdout);
+    assert!(
+        cfg_stdout.starts_with("# config path:"),
+        "config path line must be a TOML comment so stdout parses: {cfg_stdout}"
+    );
+    let parsed_cfg: pwn_term::config::Config =
+        toml::from_str(&cfg_stdout).expect("pwn-term config stdout must parse cleanly as TOML");
+    assert!(!parsed_cfg.theme.label().is_empty());
+
+    // 3. Manual secret placeholder masking in PlaceholderPrompt (input + live preview) with intact commit.
+    assert!(is_secret_placeholder("<Pass>"));
+    assert!(is_secret_placeholder("<NTLMHash>"));
+    assert!(is_secret_placeholder("<Token>"));
+    assert!(!is_secret_placeholder("<Share>"));
+    let mut prompt = PlaceholderPrompt {
+        raw_template: "nxc smb 10.10.10.161 -u '<User>' -p '<Pass>' -s '<Share>'".into(),
+        real_vars: BTreeMap::from([("<User>".into(), "svc".into())]),
+        display_vars: BTreeMap::from([("<User>".into(), "svc".into())]),
+        pending: vec!["<Pass>".into(), "<Share>".into()],
+        index: 0,
+        values: BTreeMap::new(),
+        current_input: "S3cretP@ss".into(),
+    };
+    assert!(prompt.is_current_secret());
+    assert_eq!(prompt.display_input(false), "••••••••••");
+    assert_eq!(prompt.display_input(true), "S3cretP@ss");
+    let masked_pv = prompt.preview_with_reveal(false);
+    assert!(!masked_pv.contains("S3cretP@ss"), "typed secret leaked into preview: {masked_pv}");
+    assert!(masked_pv.contains("••••••••"));
+    assert!(prompt.preview_with_reveal(true).contains("S3cretP@ss"));
+    assert!(prompt.commit_current().is_none()); // advances to <Share>
+    assert!(!prompt.is_current_secret());
+    prompt.current_input = "SYSVOL".into();
+    let masked_after = prompt.preview_with_reveal(false);
+    assert!(!masked_after.contains("S3cretP@ss"), "previously entered secret leaked: {masked_after}");
+    assert!(masked_after.contains("SYSVOL"));
+    let final_cmd = prompt.commit_current().expect("final command");
+    assert!(final_cmd.contains("'S3cretP@ss'"));
+    assert!(final_cmd.contains("'SYSVOL'"));
+
+    // 4. Inverse-video cell must NOT receive incompatible semantic highlight fg/bg colors.
+    let dawn = Palette::cyclorama_dawn();
+    let mut fonts = FontAtlas::new(None);
+    let metrics = fonts.cell_metrics(14.0, 1.25);
+    let mut hl = SemanticHighlighter::new(HighlightConfig::default(), None);
+    let inv_pane = Pane::new_headless(
+        1,
+        SessionBackend::Local { shell: None, cwd: None },
+        Some("dc01".into()),
+        60,
+        10,
+        b"\x1b[7mWARN 10.10.10.161 DENIED\x1b[0m\r\n",
+    );
+    let mut panes = HashMap::new();
+    panes.insert(1u64, inv_pane);
+    let tabs = vec![Tab::new(1, 1)];
+    let mut buf = vec![0u32; 800 * 300];
+    let _ = render_frame(
+        &mut buf,
+        800,
+        300,
+        &dawn,
+        &mut fonts,
+        metrics,
+        &tabs,
+        0,
+        &panes,
+        &BrokerSnapshot::default(),
+        &mut hl,
+        &CommandPalette::default(),
+        &SearchState::default(),
+        None,
+        true,
+        8,
+        1.0,
+    );
+    // Row 0 of the grid should contain inverted white background (`dawn.fg`) pixels and ZERO amber `warn_ink` pixels.
+    let grid_y0 = (TAB_BAR_H + HORIZON_RULE_H + PANE_HEADER_H + 8) as usize;
+    let mut saw_inv_bg = false;
+    let mut saw_warn_ink = false;
+    for y in grid_y0..(grid_y0 + metrics.cell_h as usize) {
+        for x in 8..200 {
+            let px = buf[y * 800 + x];
+            if px == dawn.fg.to_u32() {
+                saw_inv_bg = true;
+            }
+            if px == dawn.warn_ink.to_u32() || px == dawn.fault_ink.to_u32() {
+                saw_warn_ink = true;
+            }
+        }
+    }
+    assert!(saw_inv_bg, "expected inverse background pixels on row 0");
+    assert!(!saw_warn_ink, "inverse cell must not be overlaid with low-contrast semantic ink");
+
+    // 5. Narrow 800px 4-tab layout keeps active 4th tab visible; 8 tabs adds `+{hidden}` pill.
+    let mut four_panes = HashMap::new();
+    let mut four_tabs = Vec::new();
+    for i in 0..4u64 {
+        let p = Pane::new_headless(
+            i + 1,
+            SessionBackend::Local { shell: None, cwd: None },
+            Some(format!("box{i}")),
+            60,
+            10,
+            b"",
+        );
+        four_panes.insert(i + 1, p);
+        let mut t = Tab::new(i + 1, i + 1);
+        t.custom_title = Some(format!("target-{i}"));
+        four_tabs.push(t);
+    }
+    let mut buf800 = vec![0u32; 800 * 480];
+    let hit800 = render_frame(
+        &mut buf800,
+        800,
+        480,
+        &dawn,
+        &mut fonts,
+        metrics,
+        &four_tabs,
+        3, // 4th tab active
+        &four_panes,
+        &BrokerSnapshot::default(),
+        &mut hl,
+        &CommandPalette::default(),
+        &SearchState::default(),
+        None,
+        true,
+        8,
+        1.0,
+    );
+    assert!(
+        hit800.tabs.iter().any(|&(idx, _)| idx == 3),
+        "active 4th tab must remain visible at 800px: {:?}",
+        hit800.tabs
+    );
+    assert!(hit800.new_tab_btn.is_some());
+
+    // With 8 tabs at 800px, active tab 6 must stay visible and overflow button must appear.
+    for i in 4..8u64 {
+        let p = Pane::new_headless(
+            i + 1,
+            SessionBackend::Local { shell: None, cwd: None },
+            Some(format!("box{i}")),
+            60,
+            10,
+            b"",
+        );
+        four_panes.insert(i + 1, p);
+        let mut t = Tab::new(i + 1, i + 1);
+        t.custom_title = Some(format!("target-{i}"));
+        four_tabs.push(t);
+    }
+    let hit_many = render_frame(
+        &mut buf800,
+        800,
+        480,
+        &dawn,
+        &mut fonts,
+        metrics,
+        &four_tabs,
+        6,
+        &four_panes,
+        &BrokerSnapshot::default(),
+        &mut hl,
+        &CommandPalette::default(),
+        &SearchState::default(),
+        None,
+        true,
+        8,
+        1.0,
+    );
+    assert!(
+        hit_many.tabs.iter().any(|&(idx, _)| idx == 6),
+        "active tab 6 must remain visible inside overflow window: {:?}",
+        hit_many.tabs
+    );
+    assert!(hit_many.tab_overflow_btn.is_some(), "expected +N overflow pill");
+
+    // 6. Search bar highlights ONLY the focused pane (matching `[N]` count), paints primary match with
+    // `search_focus_bg`, and sits cleanly below the pane header row.
+    let p_left = Pane::new_headless(
+        10,
+        SessionBackend::Local { shell: None, cwd: None },
+        Some("dc01".into()),
+        40,
+        10,
+        b"first 10.10.10.161\r\nsecond 10.10.10.161\r\n",
+    );
+    let p_right = Pane::new_headless(
+        11,
+        SessionBackend::Local { shell: None, cwd: None },
+        Some("dc01".into()),
+        40,
+        10,
+        b"other 10.10.10.161\r\n",
+    );
+    let mut sp_panes = HashMap::new();
+    sp_panes.insert(10, p_left);
+    sp_panes.insert(11, p_right);
+    let mut sp_tab = Tab::new(1, 10);
+    sp_tab.root.split_pane(10, SplitDir::Horizontal, 11);
+    sp_tab.focused = 10;
+    let search = SearchState {
+        open: true,
+        query: "10.10.10.161".into(),
+        match_count: 0,
+    };
+    let mut sbuf = vec![0u32; 960 * 360];
+    let shit = render_frame(
+        &mut sbuf,
+        960,
+        360,
+        &dawn,
+        &mut fonts,
+        metrics,
+        &[sp_tab],
+        0,
+        &sp_panes,
+        &BrokerSnapshot::default(),
+        &mut hl,
+        &CommandPalette::default(),
+        &search,
+        None,
+        true,
+        8,
+        1.0,
+    );
+    assert_eq!(shit.search_matches, 2);
+    let left_info = shit.panes.iter().find(|p| p.pane_id == 10).unwrap();
+    let right_info = shit.panes.iter().find(|p| p.pane_id == 11).unwrap();
+    let count_color = |rect: pwn_term::terminal::layout::Rect, col: u32| -> usize {
+        let mut n = 0;
+        for y in rect.y..(rect.y + rect.h) {
+            for x in rect.x..(rect.x + rect.w) {
+                if sbuf[y as usize * 960 + x as usize] == col {
+                    n += 1;
+                }
+            }
+        }
+        n
+    };
+    assert!(count_color(left_info.grid_rect, dawn.search_focus_bg.to_u32()) > 0);
+    assert!(count_color(left_info.grid_rect, dawn.search_bg.to_u32()) > 0);
+    assert_eq!(
+        count_color(right_info.grid_rect, dawn.search_bg.to_u32()),
+        0,
+        "unfocused sibling pane must not paint search hits"
+    );
+    assert_eq!(
+        count_color(right_info.grid_rect, dawn.search_focus_bg.to_u32()),
+        0
+    );
+    // Header row of right pane (top 22px of workspace) must NOT be overlapped by search bar chrome_elevated.
+    let hdr_y = (TAB_BAR_H + HORIZON_RULE_H + 6) as usize;
+    let right_hdr_px = sbuf[hdr_y * 960 + (960 - 60)];
+    assert_eq!(
+        right_hdr_px,
+        dawn.chrome_surface.to_u32(),
+        "search bar must sit below the pane header strip"
+    );
+}

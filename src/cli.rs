@@ -42,15 +42,16 @@ pub enum CliBackend {
 #[command(
     name = "pwn-term",
     version = VERSION_STR,
-    about = "Native terminal built for the pwn-broker suite",
-    disable_version_flag = true
+    about = "Cross-platform native terminal for the pwn-broker suite",
+    disable_version_flag = true,
+    term_width = 92
 )]
 pub struct Cli {
     /// Print version and exit.
     #[arg(short = 'V', long = "version")]
     pub version: bool,
 
-    /// Session backend to launch (auto, local, wsl, ssh).
+    /// Session backend to launch.
     #[arg(long = "backend", value_enum)]
     pub backend: Option<CliBackend>,
 
@@ -70,7 +71,7 @@ pub struct Cli {
     #[arg(long = "record")]
     pub record: bool,
 
-    /// Color theme (dawn, steel, day).
+    /// Color theme.
     #[arg(long = "theme", value_enum)]
     pub theme: Option<CliTheme>,
 
@@ -148,7 +149,7 @@ pub enum Command {
 
 /// Terminal color capability level respecting `NO_COLOR`, `TERM=dumb`, and TTY detection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ColorLevel {
+pub enum ColorLevel {
     None,
     Ansi16,
     Truecolor,
@@ -163,16 +164,22 @@ impl ColorLevel {
         if !is_tty || no_color || dumb {
             return Self::None;
         }
+        let term_program = std::env::var("TERM_PROGRAM")
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        if term_program == "apple_terminal" {
+            return Self::Ansi16;
+        }
         let colorterm = std::env::var("COLORTERM")
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        let term = std::env::var("TERM")
             .unwrap_or_default()
             .to_ascii_lowercase();
         let truecolor = colorterm.contains("truecolor")
             || colorterm.contains("24bit")
             || std::env::var_os("WT_SESSION").is_some()
-            || std::env::var_os("TERM_PROGRAM").is_some()
-            || std::env::var("TERM")
-                .map(|t| t.contains("256color") || t.contains("direct"))
-                .unwrap_or(false);
+            || term.contains("-direct");
         if truecolor {
             Self::Truecolor
         } else {
@@ -181,11 +188,23 @@ impl ColorLevel {
     }
 }
 
-/// RFS console writer respecting `NO_COLOR`, `TERM=dumb`, TTY detection, and Truecolor/ANSI-16
-/// tokens (`[ok]`, `[i]`, `[!]`, `[x]`, `$`, `[empty]`).
+/// Detect whether the host terminal advertises a light background via `COLORFGBG` (bg >= 7).
+fn detect_light_bg() -> bool {
+    let Ok(val) = std::env::var("COLORFGBG") else {
+        return false;
+    };
+    val.rsplit(';')
+        .next()
+        .and_then(|bg| bg.trim().parse::<u8>().ok())
+        .is_some_and(|bg| (7..=15).contains(&bg) && bg != 8)
+}
+
+/// RFS console writer respecting `NO_COLOR`, `TERM=dumb`, TTY detection, light/dark Truecolor
+/// palettes (`COLORFGBG` / `--theme day`), and ANSI-16 fallback (`[ok]`, `[i]`, `[!]`, `[x]`, `$`, `[empty]`).
 pub struct Console {
     stdout_color: ColorLevel,
     stderr_color: ColorLevel,
+    light_bg: bool,
 }
 
 impl Console {
@@ -193,54 +212,100 @@ impl Console {
         Self {
             stdout_color: ColorLevel::detect(std::io::stdout().is_terminal()),
             stderr_color: ColorLevel::detect(std::io::stderr().is_terminal()),
+            light_bg: detect_light_bg(),
+        }
+    }
+
+    /// Construct a `Console` with explicit color levels and light/dark mode.
+    pub fn with_levels(stdout_color: ColorLevel, stderr_color: ColorLevel, light_bg: bool) -> Self {
+        Self {
+            stdout_color,
+            stderr_color,
+            light_bg,
+        }
+    }
+
+    /// Override light/dark Truecolor ink selection (e.g., when `--theme day` is active).
+    pub fn with_light_bg(mut self, light: bool) -> Self {
+        self.light_bg = light;
+        self
+    }
+
+    pub fn fmt_ok(&self, msg: &str) -> String {
+        match (self.stdout_color, self.light_bg) {
+            (ColorLevel::Truecolor, false) => format!("\x1b[38;2;61;220;151m[ok]\x1b[0m {msg}"),
+            (ColorLevel::Truecolor, true) => format!("\x1b[38;2;18;114;71m[ok]\x1b[0m {msg}"),
+            (ColorLevel::Ansi16, _) => format!("\x1b[32m[ok]\x1b[0m {msg}"),
+            (ColorLevel::None, _) => format!("[ok] {msg}"),
+        }
+    }
+
+    pub fn fmt_info(&self, msg: &str) -> String {
+        match (self.stdout_color, self.light_bg) {
+            (ColorLevel::Truecolor, false) => format!("\x1b[38;2;116;184;232m[i]\x1b[0m  {msg}"),
+            (ColorLevel::Truecolor, true) => format!("\x1b[38;2;22;70;105m[i]\x1b[0m  {msg}"),
+            (ColorLevel::Ansi16, _) => format!("\x1b[36m[i]\x1b[0m  {msg}"),
+            (ColorLevel::None, _) => format!("[i]  {msg}"),
+        }
+    }
+
+    pub fn fmt_empty(&self, msg: &str) -> String {
+        match (self.stdout_color, self.light_bg) {
+            (ColorLevel::Truecolor, false) => format!("\x1b[38;2;116;184;232m[empty]\x1b[0m {msg}"),
+            (ColorLevel::Truecolor, true) => format!("\x1b[38;2;22;70;105m[empty]\x1b[0m {msg}"),
+            (ColorLevel::Ansi16, _) => format!("\x1b[36m[empty]\x1b[0m {msg}"),
+            (ColorLevel::None, _) => format!("[empty] {msg}"),
+        }
+    }
+
+    pub fn fmt_prompt(&self, cmd: &str) -> String {
+        match (self.stdout_color, self.light_bg) {
+            (ColorLevel::Truecolor, false) => format!("  \x1b[38;2;255;146;84m$\x1b[0m {cmd}"),
+            (ColorLevel::Truecolor, true) => format!("  \x1b[38;2;173;61;10m$\x1b[0m {cmd}"),
+            (ColorLevel::Ansi16, _) => format!("  \x1b[91m$\x1b[0m {cmd}"),
+            (ColorLevel::None, _) => format!("  $ {cmd}"),
+        }
+    }
+
+    pub fn fmt_warn(&self, msg: &str) -> String {
+        match (self.stderr_color, self.light_bg) {
+            (ColorLevel::Truecolor, false) => format!("\x1b[38;2;255;194;71m[!]\x1b[0m  {msg}"),
+            (ColorLevel::Truecolor, true) => format!("\x1b[38;2;136;88;0m[!]\x1b[0m  {msg}"),
+            (ColorLevel::Ansi16, _) => format!("\x1b[33m[!]\x1b[0m  {msg}"),
+            (ColorLevel::None, _) => format!("[!]  {msg}"),
+        }
+    }
+
+    pub fn fmt_fail(&self, msg: &str) -> String {
+        match (self.stderr_color, self.light_bg) {
+            (ColorLevel::Truecolor, false) => format!("\x1b[38;2;255;92;108m[x]\x1b[0m  {msg}"),
+            (ColorLevel::Truecolor, true) => format!("\x1b[38;2;185;28;46m[x]\x1b[0m  {msg}"),
+            (ColorLevel::Ansi16, _) => format!("\x1b[31m[x]\x1b[0m  {msg}"),
+            (ColorLevel::None, _) => format!("[x]  {msg}"),
         }
     }
 
     pub fn ok(&self, msg: &str) {
-        match self.stdout_color {
-            ColorLevel::Truecolor => println!("\x1b[38;2;61;220;151m[ok]\x1b[0m {msg}"),
-            ColorLevel::Ansi16 => println!("\x1b[32m[ok]\x1b[0m {msg}"),
-            ColorLevel::None => println!("[ok] {msg}"),
-        }
+        println!("{}", self.fmt_ok(msg));
     }
 
     pub fn info(&self, msg: &str) {
-        match self.stdout_color {
-            ColorLevel::Truecolor => println!("\x1b[38;2;116;184;232m[i]\x1b[0m  {msg}"),
-            ColorLevel::Ansi16 => println!("\x1b[36m[i]\x1b[0m  {msg}"),
-            ColorLevel::None => println!("[i]  {msg}"),
-        }
+        println!("{}", self.fmt_info(msg));
     }
 
     pub fn empty(&self, msg: &str) {
-        match self.stdout_color {
-            ColorLevel::Truecolor => println!("\x1b[38;2;116;184;232m[empty]\x1b[0m {msg}"),
-            ColorLevel::Ansi16 => println!("\x1b[36m[empty]\x1b[0m {msg}"),
-            ColorLevel::None => println!("[empty] {msg}"),
-        }
+        println!("{}", self.fmt_empty(msg));
     }
 
     pub fn prompt(&self, cmd: &str) {
-        match self.stdout_color {
-            ColorLevel::Truecolor => println!("  \x1b[38;2;255;146;84m$\x1b[0m {cmd}"),
-            ColorLevel::Ansi16 => println!("  \x1b[91m$\x1b[0m {cmd}"),
-            ColorLevel::None => println!("  $ {cmd}"),
-        }
+        println!("{}", self.fmt_prompt(cmd));
     }
 
     pub fn warn(&self, msg: &str) {
-        match self.stderr_color {
-            ColorLevel::Truecolor => eprintln!("\x1b[38;2;255;194;71m[!]\x1b[0m  {msg}"),
-            ColorLevel::Ansi16 => eprintln!("\x1b[33m[!]\x1b[0m  {msg}"),
-            ColorLevel::None => eprintln!("[!]  {msg}"),
-        }
+        eprintln!("{}", self.fmt_warn(msg));
     }
 
     pub fn fail(&self, msg: &str) {
-        match self.stderr_color {
-            ColorLevel::Truecolor => eprintln!("\x1b[38;2;255;92;108m[x]\x1b[0m  {msg}"),
-            ColorLevel::Ansi16 => eprintln!("\x1b[31m[x]\x1b[0m  {msg}"),
-            ColorLevel::None => eprintln!("[x]  {msg}"),
-        }
+        eprintln!("{}", self.fmt_fail(msg));
     }
 }

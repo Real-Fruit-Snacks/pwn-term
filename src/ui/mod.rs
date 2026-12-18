@@ -334,7 +334,8 @@ impl PwnTermApp {
         let Some(tab) = self.tabs.get(self.active_tab) else {
             return;
         };
-        let rects = tab.layout(ws, 1);
+        let div_px = scaled_u32(1, self.scale_factor).max(1);
+        let rects = tab.layout(ws, div_px);
         let multi = rects.len() > 1;
         let zoomed = tab.zoomed;
 
@@ -1024,7 +1025,8 @@ impl PwnTermApp {
                 tab.root.resize_pane(tab.focused, dir, delta);
                 self.sync_pane_sizes();
             } else {
-                let rects = tab.layout(ws, 1);
+                let div_px = scaled_u32(1, self.scale_factor).max(1);
+                let rects = tab.layout(ws, div_px);
                 if let Some(next) = focus_neighbor(&rects, tab.focused, dx, dy) {
                     tab.focused = next;
                 }
@@ -1039,6 +1041,9 @@ impl PwnTermApp {
             match &event.logical_key {
                 Key::Named(NamedKey::Escape) => {
                     self.command_palette.placeholder_prompt = None;
+                }
+                Key::Named(NamedKey::Tab) => {
+                    self.command_palette.reveal_secrets = !self.command_palette.reveal_secrets;
                 }
                 Key::Named(NamedKey::Enter) => {
                     if let Some(finished) = prompt.commit_current() {
@@ -1280,6 +1285,18 @@ impl PwnTermApp {
                 return;
             }
         }
+        if self
+            .hit_map
+            .tab_overflow_btn
+            .is_some_and(|r| r.contains(px, py))
+        {
+            if !self.tabs.is_empty() {
+                self.active_tab = (self.active_tab + 1) % self.tabs.len();
+                self.sync_pane_sizes();
+                self.request_redraw();
+            }
+            return;
+        }
         if self.hit_map.new_tab_btn.is_some_and(|r| r.contains(px, py)) {
             let backend = self
                 .active_pane()
@@ -1499,7 +1516,9 @@ impl ApplicationHandler<AppEvent> for PwnTermApp {
         let window = match event_loop.create_window(attrs) {
             Ok(w) => Arc::new(w),
             Err(err) => {
-                eprintln!("[x] could not create window: {err}");
+                crate::cli::Console::detect().fail(&format!(
+                    "could not create window: {err} — verify display server or desktop session"
+                ));
                 event_loop.exit();
                 return;
             }
@@ -1509,7 +1528,9 @@ impl ApplicationHandler<AppEvent> for PwnTermApp {
         let soft_ctx = match SoftContext::new(Arc::clone(&window)) {
             Ok(c) => c,
             Err(err) => {
-                eprintln!("[x] could not initialize softbuffer context: {err}");
+                crate::cli::Console::detect().fail(&format!(
+                    "could not initialize softbuffer context: {err} — check display backend"
+                ));
                 event_loop.exit();
                 return;
             }
@@ -1517,7 +1538,9 @@ impl ApplicationHandler<AppEvent> for PwnTermApp {
         let surface = match Surface::new(&soft_ctx, Arc::clone(&window)) {
             Ok(s) => s,
             Err(err) => {
-                eprintln!("[x] could not create softbuffer surface: {err}");
+                crate::cli::Console::detect().fail(&format!(
+                    "could not create softbuffer surface: {err} — retry with a standard display"
+                ));
                 event_loop.exit();
                 return;
             }

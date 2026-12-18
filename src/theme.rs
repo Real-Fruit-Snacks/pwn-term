@@ -194,6 +194,7 @@ pub struct Palette {
     pub chrome_surface: Rgb,
     pub chrome_elevated: Rgb,
     pub border: Rgb,
+    pub control_border: Rgb,
     pub border_active: Rgb,
     pub badge_bg: Rgb,
     pub badge_border: Rgb,
@@ -244,9 +245,10 @@ impl Palette {
             chrome_surface: Rgb::from_hex(0x111117),
             chrome_elevated: Rgb::from_hex(0x17171F),
             border: Rgb::from_hex(0x252630),
+            control_border: Rgb::from_hex(0x5A5E70),
             border_active: Rgb::from_hex(0xF06E2B),
             badge_bg: Rgb::from_hex(0x0E0E13),
-            badge_border: Rgb::from_hex(0x282934),
+            badge_border: Rgb::from_hex(0x5A5E70),
 
             steel_fill: Rgb::from_hex(0x18496B),
             steel_ink: Rgb::from_hex(0x74B8E8),
@@ -321,9 +323,10 @@ impl Palette {
             chrome_surface: Rgb::from_hex(0xE3E8EE),
             chrome_elevated: Rgb::from_hex(0xFFFFFF),
             border: Rgb::from_hex(0xCFD5DC),
+            control_border: Rgb::from_hex(0x78818F),
             border_active: Rgb::from_hex(0xAD3D0A),
             badge_bg: Rgb::from_hex(0xFFFFFF),
-            badge_border: Rgb::from_hex(0xC5CCD4),
+            badge_border: Rgb::from_hex(0x78818F),
 
             steel_fill: Rgb::from_hex(0x18496B),
             steel_ink: Rgb::from_hex(0x164669),
@@ -421,10 +424,14 @@ impl Palette {
         }
     }
 
-    /// Horizon gradient (`--rfs-horizon-rule`): Glacial Steel (`#1F547A`) -> Maritime Beacon Orange (`#F06E2B`)
-    /// interpolated strictly in Cartesian Oklab.
+    /// Horizon gradient (`--rfs-horizon-rule`) interpolated strictly in Cartesian Oklab.
+    /// Dark/Steel uses `#1F547A -> #F06E2B`; Alabaster Day calibrates to `#18496B -> #AD3D0A`.
     pub fn horizon_at(&self, t: f32) -> Rgb {
-        lerp_oklab(Rgb::from_hex(0x1F547A), Rgb::from_hex(0xF06E2B), t)
+        if self.kind.is_dark() {
+            lerp_oklab(Rgb::from_hex(0x1F547A), Rgb::from_hex(0xF06E2B), t)
+        } else {
+            lerp_oklab(Rgb::from_hex(0x18496B), Rgb::from_hex(0xAD3D0A), t)
+        }
     }
 
     /// Windows DWM caption color (`0x00BBGGRR`).

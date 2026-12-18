@@ -12,6 +12,7 @@ use crate::ui::canvas::Canvas;
 
 const PRODUCT_TILE_SIZE: u32 = 64;
 static PRODUCT_TILE_RGBA: &[u8] = include_bytes!("../../assets/icon-64.rgba");
+static PRODUCT_TILE_LIGHT_RGBA: &[u8] = include_bytes!("../../assets/icon-light-64.rgba");
 type IconCacheMap = HashMap<(IconKind, u32), Arc<[u8]>>;
 static ICON_CACHE: OnceLock<Mutex<IconCacheMap>> = OnceLock::new();
 
@@ -84,20 +85,26 @@ enum Prim<'a> {
     Arc(f32, f32, f32, f32, f32),
     /// Quadratic Bezier curve stroked with `1.75u` width.
     Quad(f32, f32, f32, f32, f32, f32),
+    /// Closed two-arc Moon crescent contour matching `moon.svg` with mitered tips (zero protruding caps).
+    MoonCrescent,
 }
 
-/// Raw 64×64 RGBA bytes of the `[dwg] rfs-06` Product Icon (shared by header lockup and OS window icon).
+/// Raw 64×64 RGBA bytes of the dark `[dwg] rfs-06` Product Icon (shared by header lockup and OS window icon).
 pub fn product_tile_rgba() -> (u32, u32, &'static [u8]) {
     (PRODUCT_TILE_SIZE, PRODUCT_TILE_SIZE, PRODUCT_TILE_RGBA)
 }
 
-/// Blit the embedded `[dwg] rfs-06` `pwn-term` Product Icon tile at `(x, y)` scaled cleanly
-/// to `size_px × size_px` using box-averaged RGBA sampling.
-pub fn draw_product_tile(canvas: &mut Canvas<'_>, x: i32, y: i32, size_px: u32) {
+/// Blit the embedded `[dwg] rfs-06` `pwn-term` Product Icon tile (dark chassis for LX 263,
+/// light chassis for LX 512 Day) at `(x, y)` scaled cleanly to `size_px × size_px`.
+pub fn draw_product_tile(canvas: &mut Canvas<'_>, x: i32, y: i32, size_px: u32, is_dark: bool) {
     if size_px == 0 {
         return;
     }
-    let (sw, sh, src) = product_tile_rgba();
+    let (sw, sh, src) = if is_dark {
+        (PRODUCT_TILE_SIZE, PRODUCT_TILE_SIZE, PRODUCT_TILE_RGBA)
+    } else {
+        (PRODUCT_TILE_SIZE, PRODUCT_TILE_SIZE, PRODUCT_TILE_LIGHT_RGBA)
+    };
     let sw_f = sw as f32;
     let sh_f = sh as f32;
     let dst_f = size_px as f32;
@@ -156,8 +163,9 @@ pub fn rasterize_icon(kind: IconKind, size_px: u32) -> Arc<[u8]> {
     let prims = icon_primitives(kind);
     let mut mask = vec![0u8; (size * size) as usize];
     let scale = 24.0 / size as f32;
-    // Slight stroke lift at tiny sizes (<15px) keeps 1.75px silkscreen strokes crisp on 1x monitors.
-    let half_w = if size <= 14 { HALF_W * 1.12 } else { HALF_W };
+    // Keep exact canonical 1.75u Silkscreen stroke width across all sizes so internal negative
+    // space (`Eye`, `Key`, `Server`, `Search`, `Package`) stays sharp at 1x DPI.
+    let half_w = HALF_W;
 
     for py in 0..size {
         for px in 0..size {
@@ -217,17 +225,41 @@ fn sample_prims(prims: &[Prim<'_>], x: f32, y: f32, half_w: f32) -> bool {
             }
             Prim::Quad(x0, y0, cx, cy, x1, y1) => {
                 const STEPS: usize = 14;
-                let mut prev = (x0, y0);
-                for i in 1..=STEPS {
+                let mut pts = [(0.0f32, 0.0f32); STEPS + 1];
+                for (i, slot) in pts.iter_mut().enumerate() {
                     let t = i as f32 / STEPS as f32;
                     let inv = 1.0 - t;
-                    let nx = inv * inv * x0 + 2.0 * inv * t * cx + t * t * x1;
-                    let ny = inv * inv * y0 + 2.0 * inv * t * cy + t * t * y1;
-                    if hit_square_segment(x, y, prev.0, prev.1, nx, ny, half_w, i == 1, i == STEPS)
-                    {
-                        return true;
-                    }
-                    prev = (nx, ny);
+                    *slot = (
+                        inv * inv * x0 + 2.0 * inv * t * cx + t * t * x1,
+                        inv * inv * y0 + 2.0 * inv * t * cy + t * t * y1,
+                    );
+                }
+                if hit_polyline(x, y, &pts, false, half_w) {
+                    return true;
+                }
+            }
+            Prim::MoonCrescent => {
+                // Closed two-arc contour matching `M20.25 14A8 8 0 0 1 10 3.75 8.5 8.5 0 1 0 20.25 14Z`
+                // sampled into a single closed mitered polyline with sharp crescent tips.
+                const OUTER_N: usize = 20;
+                const INNER_N: usize = 14;
+                let mut pts = [(0.0f32, 0.0f32); OUTER_N + INNER_N];
+                let a_start = (14.0f32 - 12.0).atan2(20.25 - 12.0); // ~+13.6 deg
+                let a_end = (3.75f32 - 12.0).atan2(10.0 - 12.0) + std::f32::consts::TAU; // ~+256.4 deg
+                for (i, slot) in pts.iter_mut().take(OUTER_N).enumerate() {
+                    let t = i as f32 / OUTER_N as f32;
+                    let ang = a_start + (a_end - a_start) * t;
+                    *slot = (12.0 + 8.5 * ang.cos(), 12.0 + 8.5 * ang.sin());
+                }
+                let b_start = (3.75f32 - 6.5).atan2(10.0 - 17.5) + std::f32::consts::TAU; // ~+200.1 deg
+                let b_end = (14.0f32 - 6.5).atan2(20.25 - 17.5); // ~+69.8 deg
+                for i in 0..INNER_N {
+                    let t = i as f32 / INNER_N as f32;
+                    let ang = b_start + (b_end - b_start) * t;
+                    pts[OUTER_N + i] = (17.5 + 8.0 * ang.cos(), 6.5 + 8.0 * ang.sin());
+                }
+                if hit_polyline(x, y, &pts, true, half_w) {
+                    return true;
                 }
             }
         }
@@ -398,12 +430,7 @@ fn icon_primitives(kind: IconKind) -> Vec<Prim<'static>> {
             Prim::Line(7.0, 17.0, 5.75, 18.25),
         ],
         // `M20.25 14A8 8 0 0 1 10 3.75 8.5 8.5 0 1 0 20.25 14Z`
-        IconKind::Moon => vec![
-            // Outer crescent arc centered at (12, 12), r = 8.5 from ~13.6° clockwise to ~256.4°
-            Prim::Arc(12.0, 12.0, 8.5, 13.6, 242.8),
-            // Inner cutout arc centered at (17.5, 6.5), r = 8.0 from ~70° to ~200°
-            Prim::Arc(17.5, 6.5, 8.0, 69.8, 130.4),
-        ],
+        IconKind::Moon => vec![Prim::MoonCrescent],
         IconKind::Eye => vec![
             Prim::Poly(
                 &[
@@ -567,22 +594,14 @@ fn icon_primitives(kind: IconKind) -> Vec<Prim<'static>> {
                     (18.0, 10.0),
                     (15.0, 10.0),
                     (13.5, 11.5),
-                    (13.5, 14.5),
-                ],
-                false,
-            ),
-            Prim::Poly(
-                &[
-                    (10.5, 10.5),
-                    (6.5, 10.5),
-                    (3.5, 13.5),
-                    (3.5, 17.5),
-                    (6.5, 20.5),
-                    (10.5, 20.5),
                     (13.5, 17.5),
-                    (13.5, 14.5),
+                    (10.5, 20.5),
+                    (6.5, 20.5),
+                    (3.5, 17.5),
+                    (3.5, 13.5),
+                    (6.5, 10.5),
                 ],
-                false,
+                true,
             ),
             Prim::FillRect(6.5, 15.0, 2.0, 2.0),
         ],
@@ -674,6 +693,28 @@ mod tests {
         assert_eq!((w, h), (64, 64));
         assert_eq!(rgba.len(), 64 * 64 * 4);
         assert!(rgba.iter().skip(3).step_by(4).any(|&a| a > 200));
+        assert_eq!(PRODUCT_TILE_LIGHT_RGBA.len(), 64 * 64 * 4);
+
+        let mut dark_buf = vec![0u32; 32 * 32];
+        let mut light_buf = vec![0u32; 32 * 32];
+        let mut dc = Canvas::new(&mut dark_buf, 32, 32);
+        let mut lc = Canvas::new(&mut light_buf, 32, 32);
+        draw_product_tile(&mut dc, 4, 4, 24, true);
+        draw_product_tile(&mut lc, 4, 4, 24, false);
+        assert_ne!(dark_buf, light_buf);
+        // Dark chassis has low average luminance; light chassis has high Alabaster luminance.
+        let avg_luma = |buf: &[u32]| -> u64 {
+            let mut sum = 0u64;
+            for y in 6..26 {
+                for x in 6..26 {
+                    let px = buf[y * 32 + x];
+                    sum += (((px >> 16) & 0xFF) + ((px >> 8) & 0xFF) + (px & 0xFF)) as u64;
+                }
+            }
+            sum / (20 * 20 * 3)
+        };
+        assert!(avg_luma(&dark_buf) < 85);
+        assert!(avg_luma(&light_buf) > 185);
 
         for &kind in IconKind::ALL {
             for size in [13u32, 24u32] {

@@ -16,13 +16,22 @@ use pwn_term::terminal::backend::resolve_backend;
 use pwn_term::ui::{self, LaunchOptions};
 
 fn main() -> ExitCode {
-    let console = Console::detect();
+    let mut console = Console::detect();
     let cli = match Cli::try_parse() {
         Ok(c) => c,
         Err(err) => {
-            let code = if err.use_stderr() { 2 } else { 0 };
+            if err.use_stderr() {
+                let raw = err.to_string();
+                let first = raw
+                    .lines()
+                    .next()
+                    .unwrap_or("invalid arguments")
+                    .trim_start_matches("error: ");
+                console.fail(&format!("{first} — run `pwn-term --help` for usage"));
+                return ExitCode::from(2);
+            }
             let _ = err.print();
-            return ExitCode::from(code);
+            return ExitCode::SUCCESS;
         }
     };
 
@@ -41,6 +50,9 @@ fn main() -> ExitCode {
 
     if let Some(theme) = cli.theme {
         config.theme = theme.into();
+    }
+    if !config.theme.is_dark() {
+        console = console.with_light_bg(true);
     }
     if cli.no_highlight {
         config.highlight.enabled = false;
@@ -128,12 +140,12 @@ fn run_subcommand(
                     format!(" ({})", meta.join(", "))
                 };
                 console.ok(&format!(
-                    "box {}{} — {} target(s), {} cred(s), {} tool(s)",
+                    "box {}{} — {}, {}, {}",
                     b.name,
                     meta_suffix,
-                    snap.targets.len(),
-                    snap.creds.len(),
-                    snap.active_tool_count
+                    plural(snap.targets.len(), "target", "targets"),
+                    plural(snap.creds.len(), "cred", "creds"),
+                    plural(snap.active_tool_count, "tool", "tools"),
                 ));
                 for t in &snap.targets {
                     console.info(&format!(
@@ -144,7 +156,7 @@ fn run_subcommand(
                     ));
                 }
             } else {
-                console.info("no active box open in pwn-broker");
+                console.empty("no active box open in pwn-broker — run `pwn-broker start` or `pwn-broker resume`");
             }
             if let Some(ip) = &snap.vpn.address {
                 console.ok(&format!(
@@ -153,13 +165,13 @@ fn run_subcommand(
                     snap.vpn.interface.as_deref().unwrap_or("tun")
                 ));
             } else {
-                console.info("vpn: not active");
+                console.warn("no vpn active — run `pwn-broker vpn up` to connect");
             }
             if let Some(srv) = &snap.serve {
                 console.ok(&format!(
-                    "serve {} ({} file(s))",
+                    "serve {} ({})",
                     srv.base_url,
-                    srv.offered.len()
+                    plural(srv.offered.len(), "file", "files"),
                 ));
             }
             if !snap.scans.is_empty() {
@@ -187,7 +199,7 @@ fn run_subcommand(
                     .find(|p| p.name == wanted || p.rel == wanted);
                 let Some(pb) = found else {
                     console.fail(&format!(
-                        "no playbook matching '{wanted}' found ({} installed)",
+                        "no playbook matching '{wanted}' ({} installed) — run `pwn-term playbooks` to list available playbooks",
                         snap.playbooks.len()
                     ));
                     return ExitCode::from(1);
@@ -272,7 +284,7 @@ fn run_subcommand(
                     console.ok(&format!("wrote starter config to {}", config_path.display()));
                 }
             }
-            console.info(&format!("config path: {}", config_path.display()));
+            println!("# config path: {}", config_path.display());
             println!("{}", toml::to_string_pretty(config).unwrap());
             ExitCode::SUCCESS
         }
@@ -318,5 +330,13 @@ fn run_subcommand(
                 }
             }
         }
+    }
+}
+
+fn plural(n: usize, singular: &str, plural_word: &str) -> String {
+    if n == 1 {
+        format!("{n} {singular}")
+    } else {
+        format!("{n} {plural_word}")
     }
 }

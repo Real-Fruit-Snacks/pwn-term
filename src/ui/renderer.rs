@@ -41,6 +41,7 @@ pub fn scaled_f32(px: f32, scale: f64) -> f32 {
 #[derive(Debug, Clone, Default)]
 pub struct FrameHitMap {
     pub tabs: Vec<(usize, Rect)>,
+    pub tab_overflow_btn: Option<Rect>,
     pub new_tab_btn: Option<Rect>,
     pub hl_toggle_btn: Option<Rect>,
     pub theme_toggle_btn: Option<Rect>,
@@ -146,10 +147,12 @@ pub fn render_frame(
     };
 
     let mut active_search_matches = 0usize;
+    let mut any_pane_header = false;
     if let Some(tab) = tabs.get(active_tab) {
-        let layout_rects = tab.layout(ws_rect, 1);
+        let div_px = scaled_u32(1, scale).max(1);
+        let layout_rects = tab.layout(ws_rect, div_px);
         let multi_pane = layout_rects.len() > 1;
-        // Draw 1px split divider background under workspace
+        // Draw scaled split divider background under workspace
         if multi_pane {
             canvas.fill_rect(
                 ws_rect.x as i32,
@@ -162,11 +165,13 @@ pub fn render_frame(
 
         for (pane_id, rect) in layout_rects {
             if let Some(pane) = panes.get(&pane_id) {
-                let is_focused = pane_id == tab.focused && window_focused && !palette_modal.open;
+                let is_active_pane = pane_id == tab.focused;
+                let is_focused = is_active_pane && window_focused && !palette_modal.open;
                 let show_header = multi_pane
                     || pane.target_tag.is_some()
                     || pane.recorder.is_recording()
                     || tab.zoomed;
+                any_pane_header |= show_header;
                 let (info, pane_matches) = render_pane(
                     &mut canvas,
                     fonts,
@@ -175,12 +180,12 @@ pub fn render_frame(
                     pane,
                     rect,
                     is_focused,
-                    pane_id == tab.focused,
+                    is_active_pane,
                     show_header,
                     tab.zoomed,
                     snapshot,
                     highlighter,
-                    if search.open && !search.query.is_empty() {
+                    if is_active_pane && search.open && !search.query.is_empty() {
                         Some(search.query.as_str())
                     } else {
                         None
@@ -188,7 +193,7 @@ pub fn render_frame(
                     pad_scaled,
                     scale,
                 );
-                if pane_id == tab.focused {
+                if is_active_pane {
                     active_search_matches = pane_matches;
                 }
                 hit.panes.push(info);
@@ -214,14 +219,21 @@ pub fn render_frame(
         scale,
     );
 
-    // 4. Floating Search Bar (Ctrl+Shift+F)
+    // 4. Floating Search Bar (Ctrl+Shift+F) — positioned cleanly below pane headers
     if search.open {
+        let search_y = ws_top
+            + if any_pane_header {
+                scaled_u32(PANE_HEADER_H, scale)
+            } else {
+                0
+            }
+            + scaled_u32(8, scale);
         render_search_bar(
             &mut canvas,
             fonts,
             palette,
             width,
-            ws_top + scaled_u32(8, scale),
+            search_y,
             search,
             active_search_matches,
             scale,
@@ -269,8 +281,10 @@ fn render_tab_bar(
 
     let font_sz = scaled_f32(12.0, scale);
     let small_sz = scaled_f32(11.0, scale);
-    let badge_h = scaled_i32(23, scale);
+    let badge_h = scaled_i32(24, scale);
     let badge_y = (h - badge_h) / 2;
+    let tab_gap = scaled_i32(4, scale);
+    let ctrl_r = scaled_i32(4, scale).clamp(4, 8);
 
     // Right-side controls first so we know max_x for tabs
     let theme_lbl = palette.kind.label();
@@ -305,9 +319,9 @@ fn render_tab_bar(
     );
     hit.theme_toggle_btn = Some(Rect {
         x: theme_x.max(0) as u32,
-        y: badge_y.max(0) as u32,
+        y: 0,
         w: theme_w.max(0) as u32,
-        h: badge_h.max(0) as u32,
+        h: tab_bar_h,
     });
 
     let hl_icon = if hl_enabled {
@@ -345,18 +359,19 @@ fn render_tab_bar(
     );
     hit.hl_toggle_btn = Some(Rect {
         x: hl_x.max(0) as u32,
-        y: badge_y.max(0) as u32,
+        y: 0,
         w: hl_w.max(0) as u32,
-        h: badge_h.max(0) as u32,
+        h: tab_bar_h,
     });
 
-    let tabs_max_x = (hl_x - scaled_i32(38, scale)).max(scaled_i32(140, scale));
+    let plus_w = scaled_i32(32, scale);
+    let tabs_max_x = (hl_x - scaled_i32(6, scale) - plus_w - tab_gap).max(scaled_i32(140, scale));
 
     // `[dwg] rfs-06` Product Tile + `Big Shoulders Stencil` `PWN-TERM` header lockup
     let mut x = scaled_i32(8, scale);
     let tile_sz = scaled_u32(22, scale);
     let tile_y = (h - tile_sz as i32) / 2;
-    icons::draw_product_tile(canvas, x, tile_y, tile_sz);
+    icons::draw_product_tile(canvas, x, tile_y, tile_sz, palette.kind.is_dark());
     x += tile_sz as i32 + scaled_i32(7, scale);
 
     let stencil_sz = scaled_f32(18.0, scale);
@@ -373,22 +388,62 @@ fn render_tab_bar(
         tabs_max_x,
     );
     let div_x = wordmark_end + scaled_i32(10, scale);
+    let div_w = scaled_i32(1, scale).max(1);
     if div_x < tabs_max_x {
         canvas.fill_rect(
             div_x,
             scaled_i32(8, scale),
-            1,
+            div_w,
             h - scaled_i32(16, scale),
             palette.border,
         );
     }
     x = div_x + scaled_i32(10, scale);
 
-    // Tabs
-    let max_tab_w = ((tabs_max_x - x) / (tabs.len().max(1) as i32))
-        .clamp(scaled_i32(90, scale), scaled_i32(210, scale));
-    for (idx, tab) in tabs.iter().enumerate() {
-        if x + scaled_i32(60, scale) > tabs_max_x {
+    // Compute visible tab window so the active tab is ALWAYS visible even at narrow widths,
+    // with a clickable `+{hidden}` overflow pill whenever tabs exceed the horizontal budget.
+    let total_tabs = tabs.len();
+    let avail = (tabs_max_x - x).max(0);
+    let min_tab_w = scaled_i32(84, scale);
+    let max_tab_cap = scaled_i32(220, scale);
+
+    let (start_idx, end_idx, hidden_count, strip_avail) = if total_tabs == 0 {
+        (0, 0, 0, avail)
+    } else {
+        let min_all =
+            (total_tabs as i32) * min_tab_w + (total_tabs.saturating_sub(1) as i32) * tab_gap;
+        if min_all <= avail {
+            (0, total_tabs, 0, avail)
+        } else {
+            let reserve_lbl = format!("+{total_tabs}");
+            let reserve_w = measure_icon_badge(fonts, None, &reserve_lbl, "", small_sz, scale);
+            let inner_avail = (avail - reserve_w - tab_gap).max(min_tab_w.min(avail));
+            let slots = (((inner_avail + tab_gap) / (min_tab_w + tab_gap)).max(1) as usize)
+                .min(total_tabs);
+            let active = active_tab.min(total_tabs - 1);
+            let half = slots / 2;
+            let mut start = active.saturating_sub(half);
+            if start + slots > total_tabs {
+                start = total_tabs - slots;
+            }
+            let end = (start + slots).min(total_tabs);
+            let hidden = total_tabs.saturating_sub(end - start);
+            (start, end, hidden, inner_avail)
+        }
+    };
+
+    let vis_count = end_idx.saturating_sub(start_idx);
+    let per_tab_budget = if vis_count == 0 {
+        max_tab_cap
+    } else {
+        ((strip_avail - tab_gap * (vis_count.saturating_sub(1) as i32)) / (vis_count as i32))
+            .clamp(min_tab_w.min(strip_avail).max(scaled_i32(48, scale)), max_tab_cap)
+    };
+    let tabs_end_x = x + strip_avail;
+
+    for (idx, tab) in tabs.iter().enumerate().take(end_idx).skip(start_idx) {
+        let rem_w = tabs_end_x - x;
+        if rem_w < scaled_i32(48, scale) {
             break;
         }
         let is_active = idx == active_tab;
@@ -409,12 +464,13 @@ fn render_tab_bar(
             raw_title
         };
 
-        let rec_extra = if any_rec { scaled_i32(48, scale) } else { 0 };
-        let tab_w = (fonts.measure_text(FontFace::UiBold, &label, font_sz) as i32
-            + scaled_i32(44, scale)
-            + rec_extra)
-            .clamp(scaled_i32(92, scale), max_tab_w.max(scaled_i32(250, scale)))
-            .min(tabs_max_x - x);
+        let rec_extra = if any_rec { scaled_i32(46, scale) } else { 0 };
+        let desired_w = fonts.measure_text(FontFace::UiBold, &label, font_sz) as i32
+            + scaled_i32(42, scale)
+            + rec_extra;
+        let tab_w = desired_w
+            .clamp(min_tab_w.min(per_tab_budget), per_tab_budget)
+            .min(rem_w);
 
         let bg = if is_active {
             palette.chrome_elevated
@@ -422,15 +478,23 @@ fn render_tab_bar(
             palette.chrome_surface
         };
         let border = if is_active {
-            palette.border
+            palette.control_border
         } else {
             palette.chrome_bg
         };
         let tab_top = scaled_i32(5, scale);
         let tab_h = h - scaled_i32(7, scale);
-        canvas.fill_rounded_rect(x, tab_top, tab_w, tab_h, 4, bg, Some(border));
+        canvas.fill_rounded_rect(x, tab_top, tab_w, tab_h, ctrl_r, bg, Some(border));
         if is_active {
-            canvas.fill_rect(x + 2, h - 3, tab_w - 4, 2, palette.beacon_fill);
+            let ul_h = scaled_i32(2, scale).max(2);
+            let ul_inset = scaled_i32(2, scale);
+            canvas.fill_rect(
+                x + ul_inset,
+                tab_top + tab_h - ul_h,
+                (tab_w - ul_inset * 2).max(1),
+                ul_h,
+                palette.border_active,
+            );
         }
 
         let num_str = format!("{}", idx + 1);
@@ -443,14 +507,14 @@ fn render_tab_bar(
             base_y,
             small_sz,
             if is_active {
-                palette.beacon_ink
+                palette.border_active
             } else {
                 palette.fg_dim
             },
-            x + tab_w - 6,
+            x + tab_w - scaled_i32(6, scale),
         );
-        let mut text_x = num_end + scaled_i32(7, scale);
-        if any_rec {
+        let mut text_x = num_end + scaled_i32(6, scale);
+        if any_rec && text_x + scaled_i32(40, scale) < x + tab_w {
             let rec_ico = scaled_u32(12, scale);
             let rec_iy = tab_top + (tab_h - rec_ico as i32) / 2;
             canvas.draw_icon(
@@ -459,18 +523,18 @@ fn render_tab_bar(
                 rec_iy,
                 rec_ico,
                 palette.fault_ink,
-                x + tab_w - 6,
+                x + tab_w - scaled_i32(6, scale),
             );
             text_x += rec_ico as i32 + scaled_i32(4, scale);
             let rec_end = canvas.draw_text(
                 fonts,
                 FontFace::MonoBold,
-                "REC",
+                "rec",
                 text_x,
                 base_y,
                 scaled_f32(10.5, scale),
                 palette.fault_ink,
-                x + tab_w - 6,
+                x + tab_w - scaled_i32(6, scale),
             );
             text_x = rec_end + scaled_i32(6, scale);
         }
@@ -497,35 +561,66 @@ fn render_tab_bar(
             idx,
             Rect {
                 x: x.max(0) as u32,
-                y: tab_top.max(0) as u32,
+                y: 0,
                 w: tab_w.max(0) as u32,
-                h: tab_h.max(0) as u32,
+                h: tab_bar_h,
             },
         ));
-        x += tab_w + scaled_i32(4, scale);
+        x += tab_w + tab_gap;
     }
 
-    // New tab `+` button (canonical Precision Silkscreen `plus` icon)
-    let plus_w = scaled_i32(26, scale);
+    // Clickable `+{hidden}` overflow cycle pill when narrow windows hide tabs
+    if hidden_count > 0 {
+        let ov_lbl = format!("+{hidden_count}");
+        let ov_w = measure_icon_badge(fonts, None, &ov_lbl, "", small_sz, scale);
+        if x + ov_w <= hl_x - scaled_i32(6, scale) - plus_w - tab_gap {
+            canvas.draw_icon_token_badge(
+                fonts,
+                None,
+                x,
+                badge_y,
+                badge_h,
+                &ov_lbl,
+                palette.steel_ink,
+                "",
+                palette.fg,
+                None,
+                None,
+                palette,
+                small_sz,
+                scale,
+                x + ov_w,
+            );
+            hit.tab_overflow_btn = Some(Rect {
+                x: x.max(0) as u32,
+                y: 0,
+                w: ov_w.max(0) as u32,
+                h: tab_bar_h,
+            });
+            x += ov_w + tab_gap;
+        }
+    }
+
+    // New tab `+` button (canonical Precision Silkscreen `plus` icon, full-bar hit height)
     if x + plus_w <= hl_x - scaled_i32(6, scale) {
         canvas.fill_rounded_rect(
             x,
             badge_y,
             plus_w,
             badge_h,
-            scaled_i32(4, scale).clamp(4, 8),
+            ctrl_r,
             palette.badge_bg,
             Some(palette.badge_border),
         );
-        let plus_ico = scaled_u32(13, scale);
+        let plus_ico = scaled_u32(14, scale);
         let ix = x + (plus_w - plus_ico as i32) / 2;
         let iy = badge_y + (badge_h - plus_ico as i32) / 2;
         canvas.draw_icon(IconKind::Plus, ix, iy, plus_ico, palette.steel_ink, x + plus_w - 2);
         hit.new_tab_btn = Some(Rect {
             x: x.max(0) as u32,
-            y: badge_y.max(0) as u32,
+            y: 0,
             w: plus_w.max(0) as u32,
-            h: badge_h.max(0) as u32,
+            h: tab_bar_h,
         });
     }
 }
@@ -541,7 +636,7 @@ fn measure_icon_badge(
     let s = scale.clamp(1.0, 4.0);
     let pad_x = (7.0 * s).round() as i32;
     let icon_w = if icon.is_some() {
-        (13.0 * s).round() as i32
+        (14.0 * s).round() as i32
     } else {
         0
     };
@@ -616,11 +711,12 @@ fn render_pane(
         let hw = outer.w as i32;
         let hh = header_h as i32;
         canvas.fill_rect(hx, hy, hw, hh, palette.chrome_surface);
+        let border_h = scaled_i32(1, scale).max(1);
         canvas.fill_rect(
             hx,
-            hy + hh - 1,
+            hy + hh - border_h,
             hw,
-            1,
+            border_h,
             if is_tab_active_pane {
                 palette.border_active
             } else {
@@ -629,7 +725,7 @@ fn render_pane(
         );
 
         let mut px = hx + scaled_i32(8, scale);
-        let base_y = hy + (hh + fonts.ui_ascent(hdr_sz)) / 2 - 1;
+        let base_y = hy + (hh + fonts.mono_ascent(hdr_sz)) / 2 - 1;
         let max_x = hx + hw - scaled_i32(8, scale);
         let hdr_ico = scaled_u32(12, scale);
         let hdr_iy = hy + (hh - hdr_ico as i32) / 2;
@@ -664,11 +760,21 @@ fn render_pane(
             px = canvas.draw_text(
                 fonts,
                 FontFace::MonoBold,
-                &format!("[tgt:{tag}{ip_suffix}]"),
+                "[tgt]",
                 px,
                 base_y,
                 hdr_sz,
                 palette.beacon_ink,
+                max_x,
+            ) + scaled_i32(5, scale);
+            px = canvas.draw_text(
+                fonts,
+                FontFace::MonoRegular,
+                &format!("{tag}{ip_suffix}"),
+                px,
+                base_y,
+                hdr_sz,
+                palette.fg,
                 max_x,
             ) + scaled_i32(10, scale);
         }
@@ -679,11 +785,21 @@ fn render_pane(
             px = canvas.draw_text(
                 fonts,
                 FontFace::MonoBold,
-                &format!("[REC {rec_tgt} {}]", format_duration(secs)),
+                "[rec]",
                 px,
                 base_y,
                 hdr_sz,
                 palette.fault_ink,
+                max_x,
+            ) + scaled_i32(5, scale);
+            px = canvas.draw_text(
+                fonts,
+                FontFace::MonoRegular,
+                &format!("{rec_tgt} {}", format_duration(secs)),
+                px,
+                base_y,
+                hdr_sz,
+                palette.fg,
                 max_x,
             ) + scaled_i32(10, scale);
         }
@@ -692,11 +808,11 @@ fn render_pane(
             let _ = canvas.draw_text(
                 fonts,
                 FontFace::MonoBold,
-                "[ZOOM]",
+                "[zoom]",
                 px,
                 base_y,
                 hdr_sz,
-                palette.warn_ink,
+                palette.steel_ink,
                 max_x,
             );
         }
@@ -877,6 +993,7 @@ fn render_pane(
         let spans = &row_highlights[row_idx];
 
         // Optional search matches on this row
+        let row_match_base = total_search_matches;
         let search_ranges = search_lower
             .as_deref()
             .map(|needle| find_search_cols(row_text, col_by_byte, needle))
@@ -909,9 +1026,10 @@ fn render_pane(
                 .get(span_cursor)
                 .filter(|s| col_idx >= s.col_start && col_idx < s.col_end);
 
-            let is_search_hit = search_ranges
+            let search_hit_idx = search_ranges
                 .iter()
-                .any(|&(s, e)| col_idx >= s && col_idx < e);
+                .position(|&(s, e)| col_idx >= s && col_idx < e)
+                .map(|i| row_match_base + i);
 
             let mut fg = palette.resolve_vte(cell.fg);
             let mut bg = palette.resolve_vte(cell.bg);
@@ -919,26 +1037,24 @@ fn render_pane(
             let mut underline = cell.flags.contains(CellFlags::UNDERLINE)
                 || cell.flags.contains(CellFlags::DOUBLE_UNDERLINE);
 
-            if cell.flags.contains(CellFlags::INVERSE) {
+            let is_inverse = cell.flags.contains(CellFlags::INVERSE);
+            if is_inverse {
                 std::mem::swap(&mut fg, &mut bg);
             }
             if cell.flags.contains(CellFlags::DIM) {
                 fg = fg.dim_toward(bg);
             }
 
-            // Apply non-destructive semantic highlight overlay
-            if let Some(sp) = hl_span {
-                let default_fg = matches!(cell.fg, VteColor::Named(NamedColor::Foreground))
-                    && !cell.flags.contains(CellFlags::INVERSE);
-                let default_bg = matches!(cell.bg, VteColor::Named(NamedColor::Background))
-                    && !cell.flags.contains(CellFlags::INVERSE);
+            // Apply non-destructive semantic highlight overlay only on default-background,
+            // non-inverted cells so inverse video and custom ANSI backgrounds never lose contrast.
+            let default_bg = matches!(cell.bg, VteColor::Named(NamedColor::Background));
+            if let Some(sp) = hl_span.filter(|_| !is_inverse && default_bg) {
+                let default_fg = matches!(cell.fg, VteColor::Named(NamedColor::Foreground));
                 if default_fg || sp.style.override_ansi_fg {
                     fg = sp.style.fg;
                 }
-                if default_bg {
-                    if let Some(hl_bg) = sp.style.bg {
-                        bg = hl_bg;
-                    }
+                if let Some(hl_bg) = sp.style.bg {
+                    bg = hl_bg;
                 }
                 if sp.style.bold {
                     bold = true;
@@ -948,9 +1064,14 @@ fn render_pane(
                 }
             }
 
-            if is_search_hit {
-                bg = palette.search_bg;
-                fg = palette.search_fg;
+            if let Some(hit_idx) = search_hit_idx {
+                if hit_idx == 0 {
+                    bg = palette.search_focus_bg;
+                    fg = palette.search_focus_fg;
+                } else {
+                    bg = palette.search_bg;
+                    fg = palette.search_fg;
+                }
             }
             if cell.selected {
                 bg = palette.selection_bg;
@@ -965,6 +1086,7 @@ fn render_pane(
             // Cursor cell
             let is_cursor = cursor_visible && row_idx == cursor_row && col_idx == cursor_col;
             if is_cursor {
+                let cur_stroke = scaled_i32(2, scale).max(2);
                 match cursor_shape {
                     CursorShape::Block | CursorShape::HollowBlock => {
                         if is_focused && cursor_shape == CursorShape::Block {
@@ -975,10 +1097,10 @@ fn render_pane(
                         }
                     }
                     CursorShape::Beam => {
-                        canvas.fill_rect(px, py, 2, ch_h, palette.cursor_bg);
+                        canvas.fill_rect(px, py, cur_stroke, ch_h, palette.cursor_bg);
                     }
                     CursorShape::Underline => {
-                        canvas.fill_rect(px, py + ch_h - 2, cw, 2, palette.cursor_bg);
+                        canvas.fill_rect(px, py + ch_h - cur_stroke, cw, cur_stroke, palette.cursor_bg);
                     }
                     CursorShape::Hidden => {}
                 }
@@ -1034,11 +1156,12 @@ fn render_pane(
                 }
             }
 
+            let line_t = scaled_i32(1, scale).max(1);
             if underline {
-                canvas.fill_rect(px, py + ch_h - 2, cw, 1, fg);
+                canvas.fill_rect(px, py + ch_h - line_t * 2, cw, line_t, fg);
             }
             if cell.flags.contains(CellFlags::STRIKEOUT) {
-                canvas.fill_rect(px, py + ch_h / 2, cw, 1, fg);
+                canvas.fill_rect(px, py + ch_h / 2, cw, line_t, fg);
             }
         }
     }
@@ -1048,7 +1171,7 @@ fn render_pane(
         canvas.fill_rect(
             outer.x as i32,
             outer.y as i32,
-            2,
+            scaled_i32(2, scale).max(2),
             outer.h as i32,
             palette.border_active,
         );
@@ -1086,169 +1209,191 @@ fn render_status_hud(
     canvas.fill_rect(0, y0, w, h, palette.chrome_bg);
     canvas.fill_rect(0, y0, w, 1, palette.border);
 
-    let badge_h = scaled_i32(23, scale);
-    let badge_y = y0 + (h - badge_h) / 2 + 1;
+    let badge_h = scaled_i32(24, scale);
+    let badge_y = y0 + (h - badge_h) / 2;
     let sz = scaled_f32(11.0, scale);
     let gap = scaled_i32(6, scale);
     let logical_w = (width as f64 / scale.clamp(1.0, 4.0)).round() as u32;
 
-    // Right-side summary first (elapsed timer + palette hint)
+    // Right-side summary first (elapsed box uptime + counts + palette hint), progressively
+    // compacting at narrow widths so left-side mission telemetry never collides or overlaps.
     let mut right_x = w - scaled_i32(8, scale);
-    let hint = if logical_w >= 1360 {
-        "Ctrl+K palette"
+    let (hint_ico, hint) = if logical_w >= 1360 {
+        (Some(IconKind::Terminal), "Ctrl+K palette")
+    } else if logical_w >= 900 {
+        (Some(IconKind::Terminal), "Ctrl+K")
+    } else if logical_w >= 560 {
+        (None, "Ctrl+K")
     } else {
-        "Ctrl+K"
+        (None, "^K")
     };
-    let hint_w = measure_icon_badge(fonts, Some(IconKind::Terminal), "", hint, sz, scale);
-    right_x -= hint_w;
-    canvas.draw_icon_token_badge(
-        fonts,
-        Some(IconKind::Terminal),
-        right_x,
-        badge_y,
-        badge_h,
-        "",
-        palette.steel_ink,
-        hint,
-        palette.fg_dim,
-        None,
-        None,
-        palette,
-        sz,
-        scale,
-        right_x + hint_w,
-    );
-
-    if let Some(elapsed) = snapshot.elapsed_hhmm() {
-        let ew = measure_icon_badge(fonts, Some(IconKind::Clock), &elapsed, "", sz, scale);
-        right_x -= ew + gap;
+    let hint_w = measure_icon_badge(fonts, hint_ico, "", hint, sz, scale);
+    if right_x - hint_w >= scaled_i32(8, scale) {
+        right_x -= hint_w;
         canvas.draw_icon_token_badge(
             fonts,
-            Some(IconKind::Clock),
+            hint_ico,
             right_x,
             badge_y,
             badge_h,
-            &elapsed,
-            palette.fg,
             "",
-            palette.fg,
+            palette.steel_ink,
+            hint,
+            palette.fg_dim,
             None,
             None,
             palette,
             sz,
             scale,
-            right_x + ew,
+            right_x + hint_w,
         );
     }
 
-    if !snapshot.creds.is_empty() {
+    if logical_w >= 620 {
+        if let Some(elapsed) = snapshot.elapsed_hhmm() {
+            let (up_tag, up_lbl) = if logical_w >= 960 {
+                ("[up]", elapsed.as_str())
+            } else {
+                ("", elapsed.as_str())
+            };
+            let ew = measure_icon_badge(fonts, Some(IconKind::Clock), up_tag, up_lbl, sz, scale);
+            if right_x - ew - gap >= scaled_i32(140, scale) {
+                right_x -= ew + gap;
+                canvas.draw_icon_token_badge(
+                    fonts,
+                    Some(IconKind::Clock),
+                    right_x,
+                    badge_y,
+                    badge_h,
+                    up_tag,
+                    palette.fg_dim,
+                    up_lbl,
+                    palette.fg,
+                    None,
+                    None,
+                    palette,
+                    sz,
+                    scale,
+                    right_x + ew,
+                );
+            }
+        }
+    }
+
+    if logical_w >= 680 && !snapshot.creds.is_empty() {
         let lbl = format!("{}", snapshot.creds.len());
         let cw = measure_icon_badge(fonts, Some(IconKind::Key), "[cred]", &lbl, sz, scale);
-        right_x -= cw + gap;
-        canvas.draw_icon_token_badge(
-            fonts,
-            Some(IconKind::Key),
-            right_x,
-            badge_y,
-            badge_h,
-            "[cred]",
-            palette.magenta_ink,
-            &lbl,
-            palette.fg,
-            None,
-            None,
-            palette,
-            sz,
-            scale,
-            right_x + cw,
-        );
-    }
-
-    if !snapshot.playbooks.is_empty() {
-        let lbl = format!("{}", snapshot.playbooks.len());
-        let pw = measure_icon_badge(fonts, Some(IconKind::Book), "[pb]", &lbl, sz, scale);
-        right_x -= pw + gap;
-        canvas.draw_icon_token_badge(
-            fonts,
-            Some(IconKind::Book),
-            right_x,
-            badge_y,
-            badge_h,
-            "[pb]",
-            palette.steel_ink,
-            &lbl,
-            palette.fg,
-            None,
-            None,
-            palette,
-            sz,
-            scale,
-            right_x + pw,
-        );
-    }
-
-    let left_max = (right_x - scaled_i32(8, scale)).max(scaled_i32(120, scale));
-    let mut x = scaled_i32(8, scale);
-
-    // Helper: draw full badge if it fits, else compact label if it fits, else skip cleanly
-    // so HUD badges are never sliced mid-word on narrow or dense windows.
-    #[allow(clippy::too_many_arguments)]
-    let mut push_hud_badge = |canvas: &mut Canvas<'_>,
-                              fonts: &mut FontAtlas,
-                              icon: IconKind,
-                              tag: &str,
-                              tag_col: Rgb,
-                              full_lbl: &str,
-                              compact_lbl: Option<&str>,
-                              lbl_col: Rgb,
-                              bg_ovr: Option<Rgb>,
-                              border_ovr: Option<Rgb>| {
-        let full_w = measure_icon_badge(fonts, Some(icon), tag, full_lbl, sz, scale);
-        let chosen = if x + full_w <= left_max {
-            Some((full_lbl, full_w))
-        } else if let Some(cl) = compact_lbl {
-            let cw = measure_icon_badge(fonts, Some(icon), tag, cl, sz, scale);
-            if x + cw <= left_max {
-                Some((cl, cw))
-            } else {
-                None
-            }
-        } else {
-            None
-        };
-        if let Some((lbl, bw)) = chosen {
+        if right_x - cw - gap >= scaled_i32(180, scale) {
+            right_x -= cw + gap;
             canvas.draw_icon_token_badge(
                 fonts,
-                Some(icon),
-                x,
+                Some(IconKind::Key),
+                right_x,
                 badge_y,
                 badge_h,
-                tag,
-                tag_col,
-                lbl,
-                lbl_col,
-                bg_ovr,
-                border_ovr,
+                "[cred]",
+                palette.magenta_ink,
+                &lbl,
+                palette.fg,
+                None,
+                None,
                 palette,
                 sz,
                 scale,
-                x + bw,
+                right_x + cw,
             );
-            x += bw + gap;
         }
+    }
+
+    if logical_w >= 740 && !snapshot.playbooks.is_empty() {
+        let lbl = format!("{}", snapshot.playbooks.len());
+        let pw = measure_icon_badge(fonts, Some(IconKind::Book), "[pb]", &lbl, sz, scale);
+        if right_x - pw - gap >= scaled_i32(220, scale) {
+            right_x -= pw + gap;
+            canvas.draw_icon_token_badge(
+                fonts,
+                Some(IconKind::Book),
+                right_x,
+                badge_y,
+                badge_h,
+                "[pb]",
+                palette.steel_ink,
+                &lbl,
+                palette.fg,
+                None,
+                None,
+                palette,
+                sz,
+                scale,
+                right_x + pw,
+            );
+        }
+    }
+
+    let start_x = scaled_i32(8, scale);
+    let left_max = (right_x - scaled_i32(8, scale)).max(start_x);
+    let avail = (left_max - start_x).max(0);
+
+    // Build prioritized left-side HUD badges and fit in 3 passes:
+    //   Pass 1: full labels when everything fits.
+    //   Pass 2: compact suffixes before dropping ANY badge (preserving `[vpn]` and `[rec]`).
+    //   Pass 3: drop lowest-priority badges and display a `+{hidden}` overflow pill.
+    struct HudBadge {
+        priority: u8, // lower = higher importance (0 = keep longest)
+        icon: IconKind,
+        tag: &'static str,
+        tag_col: Rgb,
+        full_lbl: String,
+        compact_lbl: String,
+        lbl_col: Rgb,
+        bg_ovr: Option<Rgb>,
+        border_ovr: Option<Rgb>,
+        full_w: i32,
+        compact_w: i32,
+        use_compact: bool,
+        visible: bool,
+    }
+
+    let mut badges: Vec<HudBadge> = Vec::with_capacity(7);
+    let mut add_badge = |fonts: &mut FontAtlas,
+                         priority: u8,
+                         icon: IconKind,
+                         tag: &'static str,
+                         tag_col: Rgb,
+                         full_lbl: String,
+                         compact_lbl: String,
+                         lbl_col: Rgb,
+                         bg_ovr: Option<Rgb>,
+                         border_ovr: Option<Rgb>| {
+        let full_w = measure_icon_badge(fonts, Some(icon), tag, &full_lbl, sz, scale);
+        let compact_w = measure_icon_badge(fonts, Some(icon), tag, &compact_lbl, sz, scale);
+        badges.push(HudBadge {
+            priority,
+            icon,
+            tag,
+            tag_col,
+            full_lbl,
+            compact_lbl,
+            lbl_col,
+            bg_ovr,
+            border_ovr,
+            full_w,
+            compact_w,
+            use_compact: false,
+            visible: true,
+        });
     };
 
     // 1. Box badge
     if let Some(b) = &snapshot.active_box {
-        let full = format!("{} ({})", b.name, b.platform);
-        push_hud_badge(
-            canvas,
+        add_badge(
             fonts,
+            0,
             IconKind::Package,
             "[box]",
             palette.beacon_ink,
-            &full,
-            Some(b.name.as_str()),
+            format!("{} ({})", b.name, b.platform),
+            b.name.clone(),
             palette.fg,
             None,
             None,
@@ -1259,21 +1404,21 @@ fn render_status_hud(
         } else {
             "standalone"
         };
-        push_hud_badge(
-            canvas,
+        add_badge(
             fonts,
+            0,
             IconKind::Package,
             "[box]",
             palette.fg_dim,
-            lbl,
-            Some("none"),
+            lbl.to_string(),
+            "none".to_string(),
             palette.fg_dim,
             None,
             None,
         );
     }
 
-    // 2. Active target badge (pane override > box last_target)
+    // 2. Active target badge (unified Beacon Ink `[tgt]` across HUD, pane header, and palette)
     let active_target = focused_pane
         .and_then(|p| p.target_tag.as_deref())
         .and_then(|name| snapshot.target_by_name(name))
@@ -1283,21 +1428,21 @@ fn render_status_hud(
             Some(addr) => format!("{} {addr}", tgt.name),
             None => tgt.name.clone(),
         };
-        push_hud_badge(
-            canvas,
+        add_badge(
             fonts,
+            1,
             IconKind::Capture,
             "[tgt]",
-            palette.steel_ink,
-            &full,
-            Some(tgt.name.as_str()),
+            palette.beacon_ink,
+            full,
+            tgt.name.clone(),
             palette.fg,
             None,
             None,
         );
     }
 
-    // 3. VPN status badge
+    // 3. VPN status badge (high priority — preserved above scans/serve on narrow windows)
     let (vpn_ico, vpn_tag, vpn_tag_col, vpn_lbl, vpn_compact, vpn_lbl_col) =
         if let Some(ip) = &snapshot.vpn.address {
             (
@@ -1305,7 +1450,7 @@ fn render_status_hud(
                 "[vpn]",
                 palette.ok_ink,
                 ip.as_str(),
-                Some("up"),
+                "up",
                 palette.fg,
             )
         } else if snapshot.vpn.running {
@@ -1314,7 +1459,7 @@ fn render_status_hud(
                 "[vpn]",
                 palette.warn_ink,
                 "connecting",
-                Some("..."),
+                "...",
                 palette.warn_ink,
             )
         } else {
@@ -1323,64 +1468,24 @@ fn render_status_hud(
                 "[!]",
                 palette.warn_ink,
                 "no vpn",
-                Some("off"),
+                "off",
                 palette.fg_dim,
             )
         };
-    push_hud_badge(
-        canvas,
+    add_badge(
         fonts,
+        2,
         vpn_ico,
         vpn_tag,
         vpn_tag_col,
-        vpn_lbl,
-        vpn_compact,
+        vpn_lbl.to_string(),
+        vpn_compact.to_string(),
         vpn_lbl_col,
         None,
         None,
     );
 
-    // 4. Running scans badge
-    if !snapshot.scans.is_empty() {
-        let full = if snapshot.scans.len() == 1 {
-            format!("{} {}", snapshot.scans[0].target, snapshot.scans[0].plan)
-        } else {
-            format!("{} active", snapshot.scans.len())
-        };
-        let compact = format!("{}", snapshot.scans.len());
-        push_hud_badge(
-            canvas,
-            fonts,
-            IconKind::Sliders,
-            "[scan]",
-            palette.warn_ink,
-            &full,
-            Some(compact.as_str()),
-            palette.fg,
-            None,
-            None,
-        );
-    }
-
-    // 5. HTTP serve badge
-    if let Some(srv) = &snapshot.serve {
-        let full = format!(":{} ({})", srv.port, srv.offered.len());
-        let compact = format!(":{}", srv.port);
-        push_hud_badge(
-            canvas,
-            fonts,
-            IconKind::Server,
-            "[srv]",
-            palette.steel_ink,
-            &full,
-            Some(compact.as_str()),
-            palette.fg,
-            None,
-            None,
-        );
-    }
-
-    // 6. Recording count badge (local panes + external `record` markers)
+    // 4. Recording count badge (kept alongside VPN so active recording stays unmistakable)
     let local_recs = panes.values().filter(|p| p.recorder.is_recording()).count();
     let total_recs = local_recs.max(snapshot.recordings.len());
     if total_recs > 0 {
@@ -1389,35 +1494,177 @@ fn render_status_hud(
         } else {
             format!("{total_recs} active")
         };
-        let compact = format!("{total_recs}");
-        push_hud_badge(
-            canvas,
+        add_badge(
             fonts,
+            3,
             IconKind::Video,
             "[rec]",
             palette.fault_ink,
-            &full,
-            Some(compact.as_str()),
+            full,
+            format!("{total_recs}"),
             palette.fg,
             Some(palette.hl_fault_bg),
             Some(palette.fault_ink),
         );
     }
 
+    // 5. Running scans badge (neutral active-scan telemetry in Steel Ink)
+    if !snapshot.scans.is_empty() {
+        let full = if snapshot.scans.len() == 1 {
+            format!("{} {}", snapshot.scans[0].target, snapshot.scans[0].plan)
+        } else {
+            format!("{} active", snapshot.scans.len())
+        };
+        add_badge(
+            fonts,
+            4,
+            IconKind::Sliders,
+            "[scan]",
+            palette.steel_ink,
+            full,
+            format!("{}", snapshot.scans.len()),
+            palette.fg,
+            None,
+            None,
+        );
+    }
+
+    // 6. HTTP serve badge (Steel Ink, unified with palette `[srv]`)
+    if let Some(srv) = &snapshot.serve {
+        add_badge(
+            fonts,
+            5,
+            IconKind::Server,
+            "[srv]",
+            palette.steel_ink,
+            format!(":{} ({})", srv.port, srv.offered.len()),
+            format!(":{}", srv.port),
+            palette.fg,
+            None,
+            None,
+        );
+    }
+
     // 7. Co-evolved IPC connected badge
     if snapshot.ipc_connected {
-        push_hud_badge(
-            canvas,
+        add_badge(
             fonts,
+            6,
             IconKind::Link,
             "[ipc]",
             palette.ok_ink,
-            "live",
-            Some(""),
+            "live".to_string(),
+            String::new(),
             palette.fg_dim,
             None,
             None,
         );
+    }
+
+    let total_width = |items: &[HudBadge]| -> i32 {
+        let mut sum = 0i32;
+        let mut count = 0i32;
+        for b in items.iter().filter(|b| b.visible) {
+            sum += if b.use_compact { b.compact_w } else { b.full_w };
+            count += 1;
+        }
+        if count > 1 {
+            sum += gap * (count - 1);
+        }
+        sum
+    };
+
+    // Pass 2: compact suffixes (widest/lowest-priority first) before hiding anything.
+    if total_width(&badges) > avail {
+        let mut order: Vec<usize> = (0..badges.len()).collect();
+        order.sort_by_key(|&i| std::cmp::Reverse((badges[i].priority, badges[i].full_w - badges[i].compact_w)));
+        for idx in order {
+            if total_width(&badges) <= avail {
+                break;
+            }
+            if badges[idx].compact_w < badges[idx].full_w {
+                badges[idx].use_compact = true;
+            }
+        }
+    }
+
+    // Pass 3: drop lowest-priority badges if still over budget, reserving room for `+{hidden}`.
+    let mut hidden_count = 0usize;
+    let mut order_drop: Vec<usize> = (0..badges.len()).collect();
+    order_drop.sort_by_key(|&i| std::cmp::Reverse(badges[i].priority));
+    for idx in order_drop {
+        let cur_w = total_width(&badges);
+        let ov_extra = if hidden_count > 0 {
+            let ov_w = measure_icon_badge(fonts, None, &format!("+{hidden_count}"), "", sz, scale);
+            if cur_w > 0 { gap + ov_w } else { ov_w }
+        } else {
+            0
+        };
+        if cur_w + ov_extra <= avail {
+            break;
+        }
+        badges[idx].visible = false;
+        hidden_count += 1;
+    }
+
+    // Render fitted badges in canonical order
+    let mut x = start_x;
+    for b in &badges {
+        if !b.visible {
+            continue;
+        }
+        let (lbl, bw) = if b.use_compact {
+            (b.compact_lbl.as_str(), b.compact_w)
+        } else {
+            (b.full_lbl.as_str(), b.full_w)
+        };
+        if x + bw > left_max {
+            hidden_count += 1;
+            continue;
+        }
+        canvas.draw_icon_token_badge(
+            fonts,
+            Some(b.icon),
+            x,
+            badge_y,
+            badge_h,
+            b.tag,
+            b.tag_col,
+            lbl,
+            b.lbl_col,
+            b.bg_ovr,
+            b.border_ovr,
+            palette,
+            sz,
+            scale,
+            x + bw,
+        );
+        x += bw + gap;
+    }
+
+    // Render `+{hidden}` overflow indicator whenever any active HUD badge was elided
+    if hidden_count > 0 {
+        let ov_lbl = format!("+{hidden_count}");
+        let ov_w = measure_icon_badge(fonts, None, &ov_lbl, "", sz, scale);
+        if x + ov_w <= left_max {
+            canvas.draw_icon_token_badge(
+                fonts,
+                None,
+                x,
+                badge_y,
+                badge_h,
+                &ov_lbl,
+                palette.steel_ink,
+                "",
+                palette.fg,
+                None,
+                None,
+                palette,
+                sz,
+                scale,
+                x + ov_w,
+            );
+        }
     }
 }
 
@@ -1436,18 +1683,20 @@ fn render_search_bar(
     let bh = scaled_i32(32, scale);
     let bx = width as i32 - bw - scaled_i32(14, scale);
     let by = y as i32;
+    let r = scaled_i32(4, scale).clamp(4, 8);
+    let caret_w = scaled_i32(2, scale).max(2);
     canvas.fill_rounded_rect(
         bx,
         by,
         bw,
         bh,
-        4,
+        r,
         palette.chrome_elevated,
         Some(palette.border_active),
     );
     let sz_tag = scaled_f32(11.5, scale);
     let sz_txt = scaled_f32(12.0, scale);
-    let asc = fonts.ui_ascent(scaled_f32(12.5, scale));
+    let asc = fonts.mono_ascent(sz_txt);
     let base_y = by + (bh + asc) / 2 - 1;
     let ico_sz = scaled_u32(14, scale);
     let ico_x = bx + scaled_i32(9, scale);
@@ -1479,17 +1728,19 @@ fn render_search_bar(
     } else {
         fonts.measure_text(FontFace::MonoBold, &count_lbl, sz_tag) as i32 + scaled_i32(10, scale)
     };
-    let text = if search.query.is_empty() {
+    let text_x = end + scaled_i32(8, scale);
+    let text_max = bx + bw - scaled_i32(10, scale) - count_w;
+    let text_avail = (text_max - text_x - caret_w - 2).max(16);
+    let shown_query = if search.query.is_empty() {
         "type to search viewport..."
     } else {
-        search.query.as_str()
+        tail_slice_for_width(fonts, FontFace::MonoRegular, &search.query, sz_txt, text_avail)
     };
-    let text_max = bx + bw - scaled_i32(10, scale) - count_w;
     let q_end = canvas.draw_text(
         fonts,
         FontFace::MonoRegular,
-        text,
-        end + scaled_i32(8, scale),
+        shown_query,
+        text_x,
         base_y,
         sz_txt,
         if search.query.is_empty() {
@@ -1500,8 +1751,14 @@ fn render_search_bar(
         text_max,
     );
     if !search.query.is_empty() {
-        let caret_x = (q_end + 2).min(text_max - 2);
-        canvas.fill_rect(caret_x, by + scaled_i32(7, scale), 2, bh - scaled_i32(14, scale), palette.beacon_ink);
+        let caret_x = (q_end + 2).min(text_max - caret_w);
+        canvas.fill_rect(
+            caret_x,
+            by + scaled_i32(7, scale),
+            caret_w,
+            bh - scaled_i32(14, scale),
+            palette.beacon_ink,
+        );
         canvas.draw_text(
             fonts,
             FontFace::MonoBold,
@@ -1552,7 +1809,7 @@ fn render_toast(
         palette.chrome_elevated,
         Some(col),
     );
-    let base_y = by + (bh + fonts.ui_ascent(sz)) / 2 - 1;
+    let base_y = by + (bh + fonts.mono_ascent(sz)) / 2 - 1;
     let ix = bx + scaled_i32(9, scale);
     canvas.draw_icon(
         ico,
@@ -1599,37 +1856,77 @@ fn render_palette_modal(
     let mw = (width as i32 - scaled_i32(80, scale))
         .clamp(scaled_i32(420, scale).min(width as i32 - 16), scaled_i32(780, scale));
     let mh = if modal.placeholder_prompt.is_some() {
-        scaled_i32(198, scale).min(height as i32 - scaled_i32(64, scale))
+        scaled_i32(232, scale).min(height as i32 - scaled_i32(64, scale))
     } else {
         (height as i32 - scaled_i32(120, scale))
-            .clamp(scaled_i32(240, scale).min(height as i32 - 32), scaled_i32(520, scale))
+            .clamp(scaled_i32(240, scale).min(height as i32 - 32), scaled_i32(540, scale))
     };
     let mx = (width as i32 - mw) / 2;
     let my = ((height as i32 - mh) / 3).max(scaled_i32(46, scale));
+    let modal_r = scaled_i32(6, scale).clamp(6, 12);
+    let ctrl_r = scaled_i32(4, scale).clamp(4, 8);
+    let caret_w = scaled_i32(2, scale).max(2);
 
     canvas.fill_rounded_rect(
         mx,
         my,
         mw,
         mh,
-        6,
+        modal_r,
         palette.chrome_elevated,
-        Some(palette.border),
+        Some(palette.control_border),
     );
-    canvas.draw_horizon_rule(mx + 2, my + 1, mw - 4, 2, palette);
+    // Inset horizon rule strictly inside the rounded top corners so it never overhangs 1px.
+    let rule_h = scaled_i32(2, scale).max(2);
+    let rule_inset = crate::ui::canvas::corner_inset(0, mh, modal_r) + 1;
+    canvas.draw_horizon_rule(
+        mx + rule_inset,
+        my + 1,
+        (mw - rule_inset * 2).max(1),
+        rule_h,
+        palette,
+    );
 
     // Inline placeholder fill mode (when a playbook command still has `<Placeholder>`)
     if let Some(prompt) = &modal.placeholder_prompt {
-        let base1 = my + scaled_i32(32, scale);
+        let is_secret = prompt.is_current_secret();
+        let hdr_sz = scaled_f32(13.5, scale);
+        let hdr_h = scaled_i32(24, scale);
+        let hdr_y = my + scaled_i32(14, scale);
+        let hdr_base = hdr_y + (hdr_h + fonts.mono_ascent(hdr_sz)) / 2 - 1;
         let fill_ico = scaled_u32(15, scale);
+        let fill_col = if is_secret {
+            palette.magenta_ink
+        } else {
+            palette.beacon_ink
+        };
         canvas.draw_icon(
-            IconKind::Terminal,
+            if is_secret {
+                IconKind::Key
+            } else {
+                IconKind::Terminal
+            },
             mx + scaled_i32(16, scale),
-            base1 - fill_ico as i32 + scaled_i32(2, scale),
+            hdr_y + (hdr_h - fill_ico as i32) / 2,
             fill_ico,
-            palette.beacon_ink,
+            fill_col,
             mx + mw - scaled_i32(16, scale),
         );
+        let state_lbl = if is_secret {
+            if modal.reveal_secrets {
+                "[revealed · Tab]"
+            } else {
+                "[masked · Tab]"
+            }
+        } else {
+            ""
+        };
+        let state_sz = scaled_f32(10.5, scale);
+        let state_w = if state_lbl.is_empty() {
+            0
+        } else {
+            fonts.measure_text(FontFace::MonoBold, state_lbl, state_sz) as i32 + scaled_i32(10, scale)
+        };
         canvas.draw_text(
             fonts,
             FontFace::MonoBold,
@@ -1640,73 +1937,128 @@ fn render_palette_modal(
                 prompt.current_placeholder()
             ),
             mx + scaled_i32(16, scale) + fill_ico as i32 + scaled_i32(7, scale),
-            base1,
-            scaled_f32(13.5, scale),
-            palette.beacon_ink,
-            mx + mw - scaled_i32(16, scale),
+            hdr_base,
+            hdr_sz,
+            fill_col,
+            mx + mw - scaled_i32(16, scale) - state_w,
         );
-        // Input box
-        let iy = my + scaled_i32(48, scale);
+        if !state_lbl.is_empty() {
+            canvas.draw_text(
+                fonts,
+                FontFace::MonoBold,
+                state_lbl,
+                mx + mw - scaled_i32(16, scale) - state_w + scaled_i32(10, scale),
+                hdr_base,
+                state_sz,
+                palette.fg_dim,
+                mx + mw - scaled_i32(16, scale),
+            );
+        }
+
+        // Input box (masks manually entered secret placeholders by default; horizontally scrolls long input)
+        let iy = my + scaled_i32(46, scale);
         let ih = scaled_i32(34, scale);
         canvas.fill_rounded_rect(
             mx + scaled_i32(16, scale),
             iy,
             mw - scaled_i32(32, scale),
             ih,
-            4,
+            ctrl_r,
             palette.bg,
             Some(palette.border_active),
         );
         let input_sz = scaled_f32(13.5, scale);
-        let input_base = iy + (ih + fonts.ui_ascent(input_sz)) / 2 - 1;
+        let input_base = iy + (ih + fonts.mono_ascent(input_sz)) / 2 - 1;
+        let in_x = mx + scaled_i32(26, scale);
+        let in_max = mx + mw - scaled_i32(26, scale);
+        let in_avail = (in_max - in_x - caret_w - 4).max(16);
+        let input_display = prompt.display_input(modal.reveal_secrets);
+        let visible_input =
+            tail_slice_for_width(fonts, FontFace::MonoRegular, &input_display, input_sz, in_avail);
         let in_end = canvas.draw_text(
             fonts,
             FontFace::MonoRegular,
-            &prompt.current_input,
-            mx + scaled_i32(26, scale),
+            visible_input,
+            in_x,
             input_base,
             input_sz,
             palette.fg,
-            mx + mw - scaled_i32(26, scale),
+            in_max,
         );
         canvas.fill_rect(
-            (in_end + 2).min(mx + mw - scaled_i32(24, scale)),
+            (in_end + 2).min(in_max - caret_w),
             iy + scaled_i32(7, scale),
-            2,
+            caret_w,
             ih - scaled_i32(14, scale),
             palette.beacon_ink,
         );
-        // Live preview
-        canvas.draw_text(
-            fonts,
-            FontFace::UiBold,
-            "Preview (Enter to confirm, Esc to cancel):",
-            mx + scaled_i32(16, scale),
-            iy + scaled_i32(60, scale),
-            scaled_f32(12.0, scale),
-            palette.fg_dim,
-            mx + mw - scaled_i32(16, scale),
-        );
-        let pv = prompt.preview();
-        canvas.fill_rounded_rect(
-            mx + scaled_i32(16, scale),
-            iy + scaled_i32(72, scale),
-            mw - scaled_i32(32, scale),
-            scaled_i32(46, scale),
-            4,
-            palette.badge_bg,
-            Some(palette.badge_border),
-        );
+
+        // Width-aware hint line so Enter/Esc instructions never clip at minimum width
+        let hint_sz = scaled_f32(11.0, scale);
+        let hint_text = if mw >= scaled_i32(520, scale) {
+            if is_secret {
+                "Preview — Enter: confirm · Tab: toggle secrets · Esc: cancel"
+            } else {
+                "Preview — Enter: confirm · Esc: cancel"
+            }
+        } else if is_secret {
+            "Enter: confirm · Tab: mask · Esc: cancel"
+        } else {
+            "Enter: confirm · Esc: cancel"
+        };
         canvas.draw_text(
             fonts,
             FontFace::MonoRegular,
-            &pv,
-            mx + scaled_i32(24, scale),
-            iy + scaled_i32(100, scale),
-            scaled_f32(12.5, scale),
-            palette.ok_ink,
-            mx + mw - scaled_i32(24, scale),
+            hint_text,
+            mx + scaled_i32(16, scale),
+            iy + scaled_i32(56, scale),
+            hint_sz,
+            palette.fg_dim,
+            mx + mw - scaled_i32(16, scale),
         );
+
+        // Live preview (2-line wrapped, neutral fg ink on sunken command well, secrets masked unless revealed)
+        let pv = prompt.preview_with_reveal(modal.reveal_secrets);
+        let pv_y = iy + scaled_i32(66, scale);
+        let pv_h = (my + mh - pv_y - scaled_i32(14, scale)).max(scaled_i32(46, scale));
+        canvas.fill_rounded_rect(
+            mx + scaled_i32(16, scale),
+            pv_y,
+            mw - scaled_i32(32, scale),
+            pv_h,
+            ctrl_r,
+            palette.bg,
+            Some(palette.control_border),
+        );
+        let pv_sz = scaled_f32(12.0, scale);
+        let pv_x = mx + scaled_i32(24, scale);
+        let pv_max_x = mx + mw - scaled_i32(24, scale);
+        let pv_lines = wrap_mono_lines(
+            fonts,
+            FontFace::MonoRegular,
+            &pv,
+            pv_sz,
+            (pv_max_x - pv_x).max(40),
+            2,
+        );
+        let line_step = scaled_i32(18, scale);
+        let first_base = if pv_lines.len() <= 1 {
+            pv_y + (pv_h + fonts.mono_ascent(pv_sz)) / 2 - 1
+        } else {
+            pv_y + scaled_i32(21, scale)
+        };
+        for (li, line) in pv_lines.iter().enumerate() {
+            canvas.draw_text(
+                fonts,
+                FontFace::MonoRegular,
+                line,
+                pv_x,
+                first_base + (li as i32) * line_step,
+                pv_sz,
+                palette.fg,
+                pv_max_x,
+            );
+        }
         return 1;
     }
 
@@ -1719,7 +2071,7 @@ fn render_palette_modal(
         q_y,
         mw - scaled_i32(24, scale),
         q_h,
-        4,
+        ctrl_r,
         palette.bg,
         Some(palette.border_active),
     );
@@ -1729,7 +2081,7 @@ fn render_palette_modal(
         (IconKind::Search, "[pwn]".to_string())
     };
     let q_sz = scaled_f32(13.0, scale);
-    let q_base = q_y + (q_h + fonts.ui_ascent(q_sz)) / 2 - 1;
+    let q_base = q_y + (q_h + fonts.mono_ascent(q_sz)) / 2 - 1;
     let q_ico_sz = scaled_u32(14, scale);
     let q_ico_x = mx + scaled_i32(20, scale);
     canvas.draw_icon(
@@ -1757,25 +2109,32 @@ fn render_palette_modal(
         canvas.fill_rect(
             q_start_x,
             q_y + scaled_i32(7, scale),
-            2,
+            caret_w,
             q_h - scaled_i32(14, scale),
             palette.beacon_ink,
         );
+        let placeholder = if mw >= scaled_i32(540, scale) {
+            "Search @targets  #creds  ?playbooks  /serve  >actions ..."
+        } else {
+            "Search @tgt #cred ?pb /srv >act ..."
+        };
         canvas.draw_text(
             fonts,
             FontFace::MonoRegular,
-            "Search @targets  #creds  ?playbooks  /serve  >actions ...",
-            q_start_x + 6,
+            placeholder,
+            q_start_x + scaled_i32(6, scale),
             q_base,
             q_sz,
             palette.fg_dim,
             q_max_x,
         );
     } else {
+        let q_avail = (q_max_x - q_start_x - caret_w - 4).max(16);
+        let shown_q = tail_slice_for_width(fonts, FontFace::MonoRegular, &modal.query, q_sz, q_avail);
         let q_end = canvas.draw_text(
             fonts,
             FontFace::MonoRegular,
-            modal.query.as_str(),
+            shown_q,
             q_start_x,
             q_base,
             q_sz,
@@ -1783,20 +2142,42 @@ fn render_palette_modal(
             q_max_x,
         );
         canvas.fill_rect(
-            (q_end + 2).min(q_max_x),
+            (q_end + 2).min(q_max_x - caret_w),
             q_y + scaled_i32(7, scale),
-            2,
+            caret_w,
             q_h - scaled_i32(14, scale),
             palette.beacon_ink,
         );
     }
 
-    // Mode hint bar
+    // Mode hint bar + right-aligned selection counter (width-aware so Enter never clips)
     let hint_y = my + header_h + scaled_i32(6, scale);
-    let hint_str = if modal.active_playbook.is_some() {
-        "Enter: insert command (prompts for missing <Placeholders>)   Backspace on empty: back   Esc: close"
+    let hint_sz = scaled_f32(10.5, scale);
+    let counter_str = if modal.items.is_empty() {
+        String::new()
+    } else {
+        format!("{}/{}", modal.selected + 1, modal.items.len())
+    };
+    let counter_w = if counter_str.is_empty() {
+        0
+    } else {
+        fonts.measure_text(FontFace::MonoBold, &counter_str, hint_sz) as i32 + scaled_i32(12, scale)
+    };
+    let hint_avail = mw - scaled_i32(32, scale) - counter_w;
+    let hint_wide = if modal.active_playbook.is_some() {
+        "Enter: insert  Backspace: back  Tab: secrets  Esc: close"
     } else {
         "@ targets   # creds (Tab reveals)   ? playbooks   / serve   > actions   Enter: select"
+    };
+    let hint_narrow = if modal.active_playbook.is_some() {
+        "Enter: insert  Bksp: back  Esc: close"
+    } else {
+        "@tgt #cred ?pb /srv >act  Enter: select"
+    };
+    let hint_str = if (fonts.measure_text(FontFace::MonoRegular, hint_wide, hint_sz) as i32) <= hint_avail {
+        hint_wide
+    } else {
+        hint_narrow
     };
     canvas.draw_text(
         fonts,
@@ -1804,16 +2185,28 @@ fn render_palette_modal(
         hint_str,
         mx + scaled_i32(16, scale),
         hint_y + scaled_i32(13, scale),
-        scaled_f32(10.5, scale),
+        hint_sz,
         palette.fg_dim,
-        mx + mw - scaled_i32(16, scale),
+        mx + mw - scaled_i32(16, scale) - counter_w,
     );
+    if !counter_str.is_empty() {
+        canvas.draw_text(
+            fonts,
+            FontFace::MonoBold,
+            &counter_str,
+            mx + mw - scaled_i32(16, scale) - counter_w + scaled_i32(12, scale),
+            hint_y + scaled_i32(13, scale),
+            hint_sz,
+            palette.steel_ink,
+            mx + mw - scaled_i32(16, scale),
+        );
+    }
 
-    // Results list
+    // Results list (fixed tabular badge column + Azeret Mono titles for crisp 1/l and 0/O legibility)
     let list_top = hint_y + scaled_i32(22, scale);
-    let preview_h = scaled_i32(46, scale);
+    let preview_h = scaled_i32(60, scale);
     let list_bottom = my + mh - preview_h - scaled_i32(10, scale);
-    let row_h = scaled_i32(34, scale);
+    let row_h = scaled_i32(38, scale);
     let max_rows = ((list_bottom - list_top) / row_h).max(1) as usize;
     let effective_scroll = if modal.selected < modal.scroll {
         modal.selected
@@ -1822,6 +2215,11 @@ fn render_palette_modal(
     } else {
         modal.scroll
     };
+    let badge_sz = scaled_f32(11.0, scale);
+    let title_sz = scaled_f32(12.0, scale);
+    let sub_sz = scaled_f32(10.5, scale);
+    let fixed_badge_w =
+        fonts.measure_text(FontFace::MonoBold, "[cred]", badge_sz) as i32 + scaled_i32(10, scale);
 
     if modal.items.is_empty() {
         canvas.draw_text(
@@ -1850,8 +2248,8 @@ fn render_palette_modal(
                     mx + scaled_i32(12, scale),
                     ry,
                     mw - scaled_i32(24, scale),
-                    row_h - 2,
-                    4,
+                    row_h - scaled_i32(2, scale),
+                    ctrl_r,
                     palette.chrome_surface,
                     Some(palette.border_active),
                 );
@@ -1861,12 +2259,12 @@ fn render_palette_modal(
                 BadgeKind::Target => (IconKind::Capture, palette.beacon_ink),
                 BadgeKind::Cred => (IconKind::Key, palette.magenta_ink),
                 BadgeKind::Playbook => (IconKind::Book, palette.steel_ink),
-                BadgeKind::Serve => (IconKind::Server, palette.ok_ink),
-                BadgeKind::Action => (IconKind::Terminal, palette.warn_ink),
+                BadgeKind::Serve => (IconKind::Server, palette.steel_ink),
+                BadgeKind::Action => (IconKind::Terminal, palette.steel_ink),
             };
             let row_ico_sz = scaled_u32(13, scale);
             let row_ix = mx + scaled_i32(20, scale);
-            let row_iy = ry + scaled_i32(3, scale);
+            let row_iy = ry + scaled_i32(5, scale);
             canvas.draw_icon(
                 row_ico,
                 row_ix,
@@ -1881,22 +2279,23 @@ fn render_palette_modal(
                 FontFace::MonoBold,
                 &item.badge,
                 badge_x,
-                ry + scaled_i32(14, scale),
-                scaled_f32(11.0, scale),
+                ry + scaled_i32(16, scale),
+                badge_sz,
                 badge_col,
                 mx + mw - scaled_i32(20, scale),
             );
+            let title_x = (badge_x + fixed_badge_w).max(nx + scaled_i32(8, scale));
             canvas.draw_text(
                 fonts,
                 if is_sel {
-                    FontFace::UiBold
+                    FontFace::MonoBold
                 } else {
-                    FontFace::UiRegular
+                    FontFace::MonoRegular
                 },
                 &item.title,
-                nx + scaled_i32(8, scale),
-                ry + scaled_i32(14, scale),
-                scaled_f32(12.5, scale),
+                title_x,
+                ry + scaled_i32(16, scale),
+                title_sz,
                 palette.fg,
                 mx + mw - scaled_i32(20, scale),
             );
@@ -1905,40 +2304,143 @@ fn render_palette_modal(
                 FontFace::MonoRegular,
                 &item.subtitle,
                 badge_x,
-                ry + scaled_i32(28, scale),
-                scaled_f32(10.5, scale),
+                ry + scaled_i32(31, scale),
+                sub_sz,
                 palette.fg_dim,
                 mx + mw - scaled_i32(20, scale),
             );
         }
     }
 
-    // Bottom preview footer
-    let py = my + mh - preview_h - 4;
-    canvas.fill_rect(mx + scaled_i32(12, scale), py, mw - scaled_i32(24, scale), 1, palette.border);
+    // Bottom preview footer (2-line wrapped with clean ellipsis so long commands stay legible)
+    let py = my + mh - preview_h - scaled_i32(4, scale);
+    canvas.fill_rect(
+        mx + scaled_i32(12, scale),
+        py,
+        mw - scaled_i32(24, scale),
+        scaled_i32(1, scale).max(1),
+        palette.border,
+    );
     if let Some(sel) = modal.selected_item() {
         canvas.draw_text(
             fonts,
             FontFace::MonoBold,
             "PREVIEW",
             mx + scaled_i32(16, scale),
-            py + scaled_i32(16, scale),
+            py + scaled_i32(15, scale),
             scaled_f32(10.0, scale),
             palette.steel_ink,
             mx + mw - scaled_i32(16, scale),
         );
-        canvas.draw_text(
+        let pv_sz = scaled_f32(11.5, scale);
+        let pv_x = mx + scaled_i32(16, scale);
+        let pv_max_x = mx + mw - scaled_i32(16, scale);
+        let lines = wrap_mono_lines(
             fonts,
             FontFace::MonoRegular,
             &sel.preview,
-            mx + scaled_i32(16, scale),
-            py + scaled_i32(34, scale),
-            scaled_f32(11.5, scale),
-            palette.fg,
-            mx + mw - scaled_i32(16, scale),
+            pv_sz,
+            (pv_max_x - pv_x).max(40),
+            2,
         );
+        for (li, line) in lines.iter().enumerate() {
+            canvas.draw_text(
+                fonts,
+                FontFace::MonoRegular,
+                line,
+                pv_x,
+                py + scaled_i32(32, scale) + (li as i32) * scaled_i32(16, scale),
+                pv_sz,
+                palette.fg,
+                pv_max_x,
+            );
+        }
     }
     max_rows
+}
+
+/// Return the longest trailing UTF-8 slice of `text` whose rendered width fits within `max_w`.
+fn tail_slice_for_width<'a>(
+    fonts: &mut FontAtlas,
+    face: FontFace,
+    text: &'a str,
+    size: f32,
+    max_w: i32,
+) -> &'a str {
+    if text.is_empty() || (fonts.measure_text(face, text, size) as i32) <= max_w {
+        return text;
+    }
+    for (byte_idx, _) in text.char_indices().skip(1) {
+        let slice = &text[byte_idx..];
+        if (fonts.measure_text(face, slice, size) as i32) <= max_w {
+            return slice;
+        }
+    }
+    text.char_indices()
+        .last()
+        .map(|(i, _)| &text[i..])
+        .unwrap_or("")
+}
+
+/// Wrap monospace text across at most `max_lines` lines within `max_w`, adding `…` if truncated.
+fn wrap_mono_lines(
+    fonts: &mut FontAtlas,
+    face: FontFace,
+    text: &str,
+    size: f32,
+    max_w: i32,
+    max_lines: usize,
+) -> Vec<String> {
+    if max_lines == 0 || text.is_empty() {
+        return Vec::new();
+    }
+    let ellipsis_w = fonts.measure_text(face, "…", size) as i32;
+    let mut lines = Vec::with_capacity(max_lines);
+    let mut rest = text;
+
+    for line_idx in 0..max_lines {
+        if rest.is_empty() {
+            break;
+        }
+        if (fonts.measure_text(face, rest, size) as i32) <= max_w {
+            lines.push(rest.to_string());
+            return lines;
+        }
+        let is_last = line_idx + 1 == max_lines;
+        let budget = if is_last {
+            (max_w - ellipsis_w).max(12)
+        } else {
+            max_w.max(12)
+        };
+        let mut fit_end = 0usize;
+        let mut last_space = None;
+        for (idx, ch) in rest.char_indices() {
+            let next_end = idx + ch.len_utf8();
+            if (fonts.measure_text(face, &rest[..next_end], size) as i32) > budget {
+                break;
+            }
+            fit_end = next_end;
+            if ch == ' ' {
+                last_space = Some(idx);
+            }
+        }
+        if fit_end == 0 {
+            fit_end = rest.chars().next().map(char::len_utf8).unwrap_or(0);
+        }
+        if is_last {
+            let mut out = rest[..fit_end].trim_end().to_string();
+            out.push('…');
+            lines.push(out);
+            return lines;
+        }
+        let split_at = match last_space {
+            Some(sp) if sp * 2 >= fit_end => sp,
+            _ => fit_end,
+        };
+        lines.push(rest[..split_at].trim_end().to_string());
+        rest = rest[split_at..].trim_start();
+    }
+    lines
 }
 
 #[derive(Clone)]

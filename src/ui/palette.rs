@@ -125,6 +125,27 @@ pub struct PlaceholderPrompt {
     pub current_input: String,
 }
 
+/// Returns `true` when a playbook `<Placeholder>` name represents a credential or secret
+/// (e.g. `<Pass>`, `<Password>`, `<Hash>`, `<NTLM>`, `<Secret>`, `<Token>`, `<ApiKey>`).
+pub fn is_secret_placeholder(key: &str) -> bool {
+    let inner = key
+        .trim()
+        .trim_start_matches('<')
+        .trim_end_matches('>')
+        .to_ascii_lowercase();
+    inner.contains("pass")
+        || inner.contains("hash")
+        || inner.contains("ntlm")
+        || inner.contains("secret")
+        || inner.contains("token")
+        || inner.contains("apikey")
+        || inner.contains("api_key")
+        || inner.contains("api-key")
+        || inner.contains("privkey")
+        || inner.contains("aeskey")
+        || inner == "key"
+}
+
 impl PlaceholderPrompt {
     pub fn current_placeholder(&self) -> &str {
         self.pending
@@ -133,16 +154,44 @@ impl PlaceholderPrompt {
             .unwrap_or("")
     }
 
+    pub fn is_current_secret(&self) -> bool {
+        is_secret_placeholder(self.current_placeholder())
+    }
+
+    pub fn display_input(&self, reveal_secrets: bool) -> String {
+        if self.is_current_secret() && !reveal_secrets {
+            "•".repeat(self.current_input.chars().count())
+        } else {
+            self.current_input.clone()
+        }
+    }
+
     pub fn preview(&self) -> String {
-        let mut merged = self.display_vars.clone();
+        self.preview_with_reveal(false)
+    }
+
+    pub fn preview_with_reveal(&self, reveal_secrets: bool) -> String {
+        let mut merged = if reveal_secrets {
+            self.real_vars.clone()
+        } else {
+            self.display_vars.clone()
+        };
         for (k, v) in &self.values {
-            merged.insert(k.clone(), v.clone());
+            let shown = if !reveal_secrets && is_secret_placeholder(k) {
+                "••••••••".to_string()
+            } else {
+                v.clone()
+            };
+            merged.insert(k.clone(), shown);
         }
         if !self.current_input.is_empty() {
-            merged.insert(
-                self.current_placeholder().to_string(),
-                self.current_input.clone(),
-            );
+            let key = self.current_placeholder().to_string();
+            let shown = if !reveal_secrets && is_secret_placeholder(&key) {
+                "••••••••".to_string()
+            } else {
+                self.current_input.clone()
+            };
+            merged.insert(key, shown);
         }
         fill_placeholders(&self.raw_template, &merged).0
     }
@@ -445,7 +494,15 @@ impl CommandPalette {
                         badge: "[pb]".into(),
                         badge_kind: BadgeKind::Playbook,
                         title: format!("{} · {}", pb.rel, pb.title),
-                        subtitle: format!("{} command(s) · Enter to browse & auto-fill", pb.commands.len()),
+                        subtitle: format!(
+                            "{} {} · Enter to browse & auto-fill",
+                            pb.commands.len(),
+                            if pb.commands.len() == 1 {
+                                "command"
+                            } else {
+                                "commands"
+                            }
+                        ),
                         preview: pb
                             .commands
                             .first()
