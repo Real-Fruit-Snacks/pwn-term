@@ -1206,7 +1206,10 @@ fn edge_cases_scroll_wsl_confinement_quoting_masking_and_transcript_safety() {
     .expect("valid POSIX playbook path must resolve");
     assert_eq!(
         valid_pb,
-        PathBuf::from(r"\\wsl.localhost\kali-linux\opt\pwn-playbooks\notes")
+        PathBuf::from(r"\\wsl.localhost\kali-linux")
+            .join("opt")
+            .join("pwn-playbooks")
+            .join("notes")
     );
 
     // `load_playbooks` must ignore empty, bare `/`, and non-`/` notes entries under WSL bridging.

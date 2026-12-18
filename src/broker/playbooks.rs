@@ -20,8 +20,8 @@ const RUN_BLOCK_START: &str = "my";
 const RUN_BLOCK_END: &str = "'y";
 const FIELD_GAP: &str = "   ";
 const MAX_PLAYBOOK_DEPTH: usize = 8;
-const MAX_PLAYBOOK_FILES: usize = 512;
-const MAX_PLAYBOOK_DIRS: usize = 256;
+const MAX_PLAYBOOK_FILES: usize = 2048;
+const MAX_PLAYBOOK_DIRS: usize = 512;
 
 #[derive(Default)]
 struct ScanBudget {

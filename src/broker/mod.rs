@@ -692,7 +692,7 @@ fn detect_tunnel_ip(paths: &BrokerPaths, allow_wsl_exec: bool) -> Option<(String
         if !out.status.success() {
             return None;
         }
-        return parse_ip_json_tunnel(&String::from_utf8_lossy(&out.stdout));
+        parse_ip_json_tunnel(&String::from_utf8_lossy(&out.stdout))
     }
 
     #[cfg(target_os = "windows")]
