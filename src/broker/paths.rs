@@ -231,27 +231,8 @@ impl BrokerPaths {
     /// `None` for any path that would escape WSL (such as Windows drive paths or remote UNC shares).
     pub fn try_posix_to_host(&self, posix: &str) -> Option<PathBuf> {
         if let Some(distro) = &self.wsl_distro {
-            let safe_distro = sanitize_distro(distro);
-            let rel = posix.strip_prefix('/')?;
-            let mut clean_segs: Vec<&str> = Vec::new();
-            for seg in rel.split('/') {
-                if seg.is_empty() || seg == "." {
-                    continue;
-                }
-                if seg == ".." {
-                    clean_segs.pop();
-                    continue;
-                }
-                if seg.contains('\\') || seg.contains(':') || seg.contains('\0') {
-                    return None;
-                }
-                clean_segs.push(seg);
-            }
-            let mut out = PathBuf::from(format!(r"\\wsl.localhost\{safe_distro}"));
-            for seg in clean_segs {
-                out.push(seg);
-            }
-            return Some(out);
+            let root = PathBuf::from(format!(r"\\wsl.localhost\{}", sanitize_distro(distro)));
+            return confine_posix_under_root(&root, posix);
         }
         Some(PathBuf::from(posix))
     }
@@ -374,7 +355,6 @@ fn resolve_wsl_home(wsl_root: &Path, user_override: Option<&str>, opt: &Path) ->
     (host, home_posix)
 }
 
-#[cfg(target_os = "windows")]
 fn confine_posix_under_root(root: &Path, posix: &str) -> Option<PathBuf> {
     let rel = posix.strip_prefix('/')?;
     let mut clean_segs: Vec<&str> = Vec::new();

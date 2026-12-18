@@ -124,6 +124,14 @@ class BrokerIpcServer:
                 continue
             threading.Thread(target=self._serve_client, args=(conn,), daemon=True).start()
 
+    def _send_json(self, wfile: Any, payload: dict[str, Any]) -> bool:
+        try:
+            wfile.write(json.dumps(payload) + "\n")
+            wfile.flush()
+            return True
+        except OSError:
+            return False
+
     def _serve_client(self, conn: socket.socket) -> None:
         try:
             with conn:
@@ -137,9 +145,10 @@ class BrokerIpcServer:
                         if not raw:
                             break
                         if len(raw) > MAX_LINE_BYTES or not raw.endswith(b"\n"):
-                            resp = {"event": "error", "message": "request exceeds 64 KiB limit"}
-                            wfile.write(json.dumps(resp) + "\n")
-                            wfile.flush()
+                            self._send_json(
+                                wfile,
+                                {"event": "error", "message": "request exceeds 64 KiB limit"},
+                            )
                             break
                         line = raw.decode("utf-8", errors="replace").strip()
                         if not line:
@@ -151,18 +160,16 @@ class BrokerIpcServer:
                         except Exception as exc:
                             # Close immediately on any malformed/non-JSON line (e.g. HTTP headers)
                             # to prevent cross-protocol request smuggling over loopback TCP.
-                            resp = {"event": "error", "message": f"invalid framing: {exc}"}
-                            wfile.write(json.dumps(resp) + "\n")
-                            wfile.flush()
+                            self._send_json(
+                                wfile,
+                                {"event": "error", "message": f"invalid framing: {exc}"},
+                            )
                             break
                         try:
                             resp = self._dispatch(req)
                         except Exception as exc:
                             resp = {"event": "error", "message": str(exc)}
-                        try:
-                            wfile.write(json.dumps(resp) + "\n")
-                            wfile.flush()
-                        except OSError:
+                        if not self._send_json(wfile, resp):
                             break
         finally:
             self._client_sem.release()

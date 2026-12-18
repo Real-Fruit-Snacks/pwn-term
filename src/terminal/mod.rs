@@ -139,6 +139,7 @@ impl Pane {
         cols: u16,
         rows: u16,
         scrollback_lines: usize,
+        defer_transcript_on_eof: bool,
         wake: WakeCallback,
         clipboard_cb: Arc<dyn Fn(u64, String) + Send + Sync>,
     ) -> Result<Self, String> {
@@ -220,7 +221,7 @@ impl Pane {
         let recorder = RecorderTap::new();
         let alive = Arc::new(AtomicBool::new(true));
         let reader_done = Arc::new(AtomicBool::new(false));
-        let defer_text_on_eof = Arc::new(AtomicBool::new(false));
+        let defer_text_on_eof = Arc::new(AtomicBool::new(defer_transcript_on_eof));
         let last_read = Arc::new(Mutex::new(Instant::now()));
 
         // Reader thread: taps every PTY byte into the active recorder and VT screen.
@@ -613,6 +614,7 @@ mod tests {
             80,
             24,
             1000,
+            false,
             Arc::new(|| {}),
             Arc::new(|_, _| {}),
         )

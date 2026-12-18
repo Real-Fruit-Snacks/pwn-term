@@ -1142,6 +1142,89 @@ fn edge_cases_scroll_wsl_confinement_quoting_masking_and_transcript_safety() {
     assert!(bs_rem.is_empty());
     assert_eq!(bs_filled, r"echo it\'s 'a'\'';echo BENIGN;'\'''");
 
+    // Backslash before `<Placeholder>` inside double quotes (e.g. `"<Domain>\<User>"`) must NOT swallow `<`.
+    let vars_dom = BTreeMap::from([
+        ("<Domain>".to_string(), "corp".to_string()),
+        ("<User>".to_string(), "alice".to_string()),
+    ]);
+    let (dom_filled, dom_rem) = fill_placeholders(r#""<Domain>\<User>""#, &vars_dom);
+    assert!(dom_rem.is_empty(), "unexpected unfilled: {dom_rem:?}");
+    assert_eq!(dom_filled, r#""corp\alice""#);
+
+    // `load_playbooks` must ignore empty, bare `/`, and non-`/` notes entries under WSL bridging.
+    let bad_pb_opt = tmp.path().join("bad_pb_opt");
+    fs::create_dir_all(bad_pb_opt.join("run")).unwrap();
+    fs::create_dir_all(bad_pb_opt.join("tools")).unwrap();
+    fs::write(bad_pb_opt.join("run").join("notes"), "/\nrelative/dir\nC:\\Windows\n").unwrap();
+    fs::write(
+        bad_pb_opt.join("tools").join("installed.toml"),
+        "[[tool]]\nname = \"empty\"\nnotes = \"\"\n",
+    )
+    .unwrap();
+    let bad_pb_paths = BrokerPaths {
+        opt: bad_pb_opt,
+        home: tmp.path().join("bad_pb_home"),
+        wsl_distro: Some("nonexistent-distro-test".into()),
+        opt_posix: "/opt/pwn-broker".into(),
+        home_posix: "/home/kali/pwn-broker".into(),
+    };
+    assert!(pwn_term::broker::playbooks::load_playbooks(&bad_pb_paths).is_empty());
+
+    // Deferred-EOF mode: child exit flushes `.cast` and stashes `TranscriptJob` without synchronous `.txt` render.
+    let def_dir = tmp.path().join("rec_deferred");
+    fs::create_dir_all(&def_dir).unwrap();
+    let def_cfg = RecordConfig {
+        auto_render_text: true,
+        write_broker_marker: false,
+        fallback_dir: Some(def_dir),
+    };
+    #[cfg(target_os = "windows")]
+    let def_argv = vec!["cmd.exe".to_string(), "/C".to_string(), "echo deferred_ok".to_string()];
+    #[cfg(not(target_os = "windows"))]
+    let def_argv = vec!["/bin/sh".to_string(), "-c".to_string(), "echo deferred_ok".to_string()];
+    let def_pane = Pane::spawn(
+        101,
+        SessionBackend::Exec {
+            argv: def_argv,
+            cwd: None,
+        },
+        Some("dc01".into()),
+        None,
+        80,
+        24,
+        1000,
+        true,
+        std::sync::Arc::new(|| {}),
+        std::sync::Arc::new(|_, _| {}),
+    )
+    .unwrap();
+    let def_paths = BrokerPaths {
+        opt: tmp.path().join("opt"),
+        home: tmp.path().join("home"),
+        wsl_distro: None,
+        opt_posix: String::new(),
+        home_posix: String::new(),
+    };
+    let (_, def_cast) = def_pane
+        .start_recording(
+            &pwn_term::broker::model::BrokerSnapshot::default(),
+            &def_paths,
+            &def_cfg,
+            None,
+        )
+        .unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while def_pane.is_alive() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(!def_pane.is_alive());
+    // `.txt` must not have been written synchronously on the PTY reader thread.
+    assert!(!def_cast.with_extension("txt").exists());
+    let (done_def, maybe_job) = def_pane.shutdown_and_stop_recording_deferred().unwrap();
+    assert_eq!(done_def.cast_path, def_cast);
+    let txt_out = maybe_job.expect("expected deferred TranscriptJob").run().unwrap();
+    assert!(txt_out.is_file());
+
     let vars_tag = BTreeMap::from([("<Pass>".to_string(), "My<SecretTag>123".to_string())]);
     let (tag_filled, tag_rem) = fill_placeholders("nxc smb 10.10.10.161 -p '<Pass>'", &vars_tag);
     assert!(tag_rem.is_empty(), "must not leak secret tag into remaining: {tag_rem:?}");

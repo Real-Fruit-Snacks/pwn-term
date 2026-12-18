@@ -19,6 +19,8 @@ const PLAYBOOK_PREFIX: &str = "Playbook: ";
 const RUN_BLOCK_START: &str = "my";
 const RUN_BLOCK_END: &str = "'y";
 const FIELD_GAP: &str = "   ";
+const MAX_PLAYBOOK_DEPTH: usize = 8;
+const MAX_PLAYBOOK_FILES: usize = 512;
 
 static PLACEHOLDER_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"<[A-Z][0-9A-Za-z_-]*(?: [0-9A-Za-z_-]+)*>").expect("valid placeholder regex")
@@ -26,6 +28,27 @@ static PLACEHOLDER_RE: LazyLock<Regex> = LazyLock::new(|| {
 
 static END_LINE_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^END OF \S+ PLAYBOOK$").expect("valid end-line regex"));
+
+fn resolve_playbook_root(paths: &BrokerPaths, raw: &str) -> Option<PathBuf> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed == "/" {
+        return None;
+    }
+    let host = paths.try_posix_to_host(trimmed)?;
+    // Reject the filesystem root or WSL distro root itself so malformed lines never crawl the whole OS.
+    host.parent()?;
+    if let Some(distro) = &paths.wsl_distro {
+        let wsl_root = PathBuf::from(format!(r"\\wsl.localhost\{distro}"));
+        if host == wsl_root {
+            return None;
+        }
+    }
+    if host.is_dir() {
+        Some(host)
+    } else {
+        None
+    }
+}
 
 /// Discover all installed playbooks from `pwn-broker`'s `/opt/pwn-broker/run/notes`
 /// file or directly from `/opt/pwn-broker/tools/`.
@@ -35,19 +58,15 @@ pub fn load_playbooks(paths: &BrokerPaths) -> Vec<PlaybookEntry> {
     // Primary source: `/opt/pwn-broker/run/notes` written by `pwn-broker` when a box opens.
     if let Ok(text) = fs::read_to_string(paths.run_notes()) {
         for line in text.lines() {
-            let trimmed = line.trim();
-            if trimmed.is_empty() {
+            let Some(host) = resolve_playbook_root(paths, line) else {
                 continue;
-            }
-            let host = paths.posix_to_host(trimmed);
-            if host.is_dir() {
-                let pkg = host
-                    .parent()
-                    .and_then(|p| p.file_name())
-                    .map(|n| n.to_string_lossy().to_string())
-                    .unwrap_or_else(|| "playbooks".to_string());
-                roots.push((pkg, host));
-            }
+            };
+            let pkg = host
+                .parent()
+                .and_then(|p| p.file_name())
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_else(|| "playbooks".to_string());
+            roots.push((pkg, host));
         }
     }
 
@@ -58,15 +77,15 @@ pub fn load_playbooks(paths: &BrokerPaths) -> Vec<PlaybookEntry> {
                 if let Some(arr) = val.get("tool").and_then(|v| v.as_array()) {
                     for row in arr {
                         if let Some(notes_posix) = row.get("notes").and_then(|v| v.as_str()) {
-                            let host = paths.posix_to_host(notes_posix);
-                            if host.is_dir() {
-                                let pkg = row
-                                    .get("name")
-                                    .and_then(|v| v.as_str())
-                                    .unwrap_or("playbooks")
-                                    .to_string();
-                                roots.push((pkg, host));
-                            }
+                            let Some(host) = resolve_playbook_root(paths, notes_posix) else {
+                                continue;
+                            };
+                            let pkg = row
+                                .get("name")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("playbooks")
+                                .to_string();
+                            roots.push((pkg, host));
                         }
                     }
                 }
@@ -86,7 +105,7 @@ pub fn load_playbooks(paths: &BrokerPaths) -> Vec<PlaybookEntry> {
     let mut seen = BTreeSet::new();
     for (pkg, root) in roots {
         let mut files = Vec::new();
-        collect_markdown(&root, &mut files);
+        collect_markdown(&root, 0, &mut files);
         for file in files {
             if !seen.insert(file.clone()) {
                 continue;
@@ -101,13 +120,19 @@ pub fn load_playbooks(paths: &BrokerPaths) -> Vec<PlaybookEntry> {
     out
 }
 
-fn collect_markdown(dir: &Path, out: &mut Vec<PathBuf>) {
+fn collect_markdown(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
+    if depth > MAX_PLAYBOOK_DEPTH || out.len() >= MAX_PLAYBOOK_FILES {
+        return;
+    }
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
     let mut items: Vec<_> = entries.flatten().collect();
     items.sort_by_key(|e| e.file_name());
     for entry in items {
+        if out.len() >= MAX_PLAYBOOK_FILES {
+            break;
+        }
         let path = entry.path();
         let Ok(ft) = entry.file_type() else {
             continue;
@@ -116,7 +141,7 @@ fn collect_markdown(dir: &Path, out: &mut Vec<PathBuf>) {
             continue;
         }
         if ft.is_dir() {
-            collect_markdown(&path, out);
+            collect_markdown(&path, depth + 1, out);
         } else if ft.is_file() && path.extension().and_then(|e| e.to_str()) == Some("md") {
             out.push(path);
         }
@@ -474,14 +499,16 @@ pub fn fill_placeholders(template: &str, vars: &BTreeMap<String, String>) -> (St
         }
         let ch = rest.chars().next().expect("non-empty rest");
         if ch == '\\' && !in_single_quote && i + 1 < bytes.len() {
-            // In POSIX shells, backslash escapes the next char everywhere outside single quotes.
-            out.push(ch);
-            i += 1;
-            if let Some(escaped) = template[i..].chars().next() {
-                out.push(escaped);
-                i += escaped.len_utf8();
+            // Only consume backslash-escaped quote/backslash delimiters so Windows domain
+            // placeholders like `"<Domain>\<User>"` never have `<` swallowed by `\`.
+            if let Some(next_ch) = template[i + 1..].chars().next() {
+                if matches!(next_ch, '\'' | '"' | '\\') {
+                    out.push(ch);
+                    out.push(next_ch);
+                    i += 1 + next_ch.len_utf8();
+                    continue;
+                }
             }
-            continue;
         } else if ch == '\'' && !in_double_quote {
             in_single_quote = !in_single_quote;
         } else if ch == '"' && !in_single_quote {

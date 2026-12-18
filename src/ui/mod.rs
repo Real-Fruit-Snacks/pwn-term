@@ -283,6 +283,7 @@ impl PwnTermApp {
             cols,
             rows,
             self.config.window.scrollback_lines,
+            true,
             self.wake_callback(),
             self.clipboard_callback(),
         )?;
