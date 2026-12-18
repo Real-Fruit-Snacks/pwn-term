@@ -1,5 +1,5 @@
-//! Embedded RFS typography (`Azeret Mono` + `Albert Sans`, Regular & Bold) with
-//! pre-rasterized alpha glyph cache and lazy system font fallback via `fontdb`.
+//! Embedded RFS typography (`Big Shoulders Stencil` + `Albert Sans` + `Azeret Mono`)
+//! with pre-rasterized alpha glyph cache and lazy system font fallback via `fontdb`.
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -11,6 +11,8 @@ static AZERET_REGULAR: &[u8] = include_bytes!("../../assets/fonts/azeret-mono-re
 static AZERET_BOLD: &[u8] = include_bytes!("../../assets/fonts/azeret-mono-bold.ttf");
 static ALBERT_REGULAR: &[u8] = include_bytes!("../../assets/fonts/albert-sans-regular.ttf");
 static ALBERT_BOLD: &[u8] = include_bytes!("../../assets/fonts/albert-sans-bold.ttf");
+static STENCIL_EXTRABOLD: &[u8] =
+    include_bytes!("../../assets/fonts/big-shoulders-stencil-extrabold.ttf");
 
 const MAX_CACHED_GLYPHS: usize = 8192;
 
@@ -20,6 +22,7 @@ pub enum FontFace {
     MonoBold,
     UiRegular,
     UiBold,
+    DisplayStencil,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -48,6 +51,7 @@ pub struct FontAtlas {
     mono_bold: Font,
     ui_regular: Font,
     ui_bold: Font,
+    display_stencil: Font,
     fallback_db: Option<fontdb::Database>,
     fallback_candidates: Vec<fontdb::ID>,
     tried_fallback_ids: HashSet<fontdb::ID>,
@@ -74,12 +78,15 @@ impl FontAtlas {
         let ui_regular =
             Font::from_bytes(ALBERT_REGULAR, settings).expect("embedded Albert Sans regular");
         let ui_bold = Font::from_bytes(ALBERT_BOLD, settings).expect("embedded Albert Sans bold");
+        let display_stencil = Font::from_bytes(STENCIL_EXTRABOLD, settings)
+            .expect("embedded Big Shoulders Stencil extrabold");
 
         Self {
             mono_regular,
             mono_bold,
             ui_regular,
             ui_bold,
+            display_stencil,
             fallback_db: None,
             fallback_candidates: Vec::new(),
             tried_fallback_ids: HashSet::new(),
@@ -116,11 +123,34 @@ impl FontAtlas {
             .unwrap_or((size_px * 0.8) as i32)
     }
 
+    pub fn display_ascent(&self, size_px: f32) -> i32 {
+        self.display_stencil
+            .horizontal_line_metrics(size_px)
+            .map(|lm| lm.ascent.ceil() as i32)
+            .unwrap_or((size_px * 0.82) as i32)
+    }
+
     pub fn measure_text(&mut self, face: FontFace, text: &str, size_px: f32) -> u32 {
+        self.measure_tracked_text(face, text, size_px, 0.0)
+    }
+
+    pub fn measure_tracked_text(
+        &mut self,
+        face: FontFace,
+        text: &str,
+        size_px: f32,
+        tracking_em: f32,
+    ) -> u32 {
+        let extra = size_px * tracking_em;
         let mut width = 0.0f32;
+        let mut count = 0usize;
         for ch in text.chars() {
             let g = self.rasterize(face, ch, size_px);
             width += g.metrics.advance_width;
+            count += 1;
+        }
+        if count > 1 {
+            width += extra * (count - 1) as f32;
         }
         width.ceil() as u32
     }
@@ -142,6 +172,7 @@ impl FontAtlas {
                 FontFace::MonoBold => self.mono_bold.lookup_glyph_index(ch) != 0,
                 FontFace::UiRegular => self.ui_regular.lookup_glyph_index(ch) != 0,
                 FontFace::UiBold => self.ui_bold.lookup_glyph_index(ch) != 0,
+                FontFace::DisplayStencil => self.display_stencil.lookup_glyph_index(ch) != 0,
             };
 
         let (metrics, bitmap) = if in_primary {
@@ -169,6 +200,7 @@ impl FontAtlas {
             FontFace::MonoBold => &self.mono_bold,
             FontFace::UiRegular => &self.ui_regular,
             FontFace::UiBold => &self.ui_bold,
+            FontFace::DisplayStencil => &self.display_stencil,
         }
     }
 

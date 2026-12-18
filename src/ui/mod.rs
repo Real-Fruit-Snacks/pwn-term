@@ -3,6 +3,7 @@
 
 pub mod canvas;
 pub mod font;
+pub mod icons;
 pub mod palette;
 pub mod renderer;
 
@@ -1485,8 +1486,11 @@ impl ApplicationHandler<AppEvent> for PwnTermApp {
         if self.window.is_some() {
             return;
         }
+        let (iw, ih, irgba) = icons::product_tile_rgba();
+        let win_icon = winit::window::Icon::from_rgba(irgba.to_vec(), iw, ih).ok();
         let attrs = WindowAttributes::default()
             .with_title("pwn-term")
+            .with_window_icon(win_icon)
             .with_inner_size(LogicalSize::new(
                 self.config.window.width,
                 self.config.window.height,

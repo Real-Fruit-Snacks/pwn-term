@@ -2,6 +2,12 @@
 
 Cross-platform native terminal for the pwn-broker suite
 
+<picture>
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/cover-light.svg">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/cover-dark.svg">
+  <img alt="pwn-term native terminal showing live pentest semantic highlighting, split panes, and pwn-broker status HUD" src="docs/assets/cover-dark.svg">
+</picture>
+
 ```sh
 cargo run --release
 ```

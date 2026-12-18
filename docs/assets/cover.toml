@@ -1,0 +1,10 @@
+# Cover + social preview for pwn-term.
+# Render: python3 rfs-brand/tools/make-cover.py pwn-term/docs/assets/cover.toml
+
+name        = "pwn-term"
+description = "Cross-platform native terminal for the pwn-broker suite"
+
+[panel]
+kind = "screenshot"
+file = "cover-shot-{theme}.png"
+fit  = "cover"

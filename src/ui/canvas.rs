@@ -4,6 +4,7 @@
 
 use crate::theme::{Palette, Rgb};
 use crate::ui::font::{FontAtlas, FontFace, RasterGlyph};
+use crate::ui::icons::{self, IconKind};
 
 pub struct Canvas<'a> {
     pub buf: &'a mut [u32],
@@ -236,20 +237,71 @@ impl<'a> Canvas<'a> {
         fg: Rgb,
         max_x: i32,
     ) -> i32 {
+        self.draw_tracked_text(fonts, face, text, x, baseline_y, size_px, 0.0, fg, max_x)
+    }
+
+    /// Draw single-line text with explicit letter-spacing (`tracking_em`, e.g. `0.055` for
+    /// `Big Shoulders Stencil` uppercase).
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_tracked_text(
+        &mut self,
+        fonts: &mut FontAtlas,
+        face: FontFace,
+        text: &str,
+        x: i32,
+        baseline_y: i32,
+        size_px: f32,
+        tracking_em: f32,
+        fg: Rgb,
+        max_x: i32,
+    ) -> i32 {
         let mut pen = x as f32;
+        let extra = size_px * tracking_em;
         for ch in text.chars() {
             if pen as i32 >= max_x {
                 break;
             }
             let g = fonts.rasterize(face, ch, size_px);
             self.draw_glyph(pen.round() as i32, baseline_y, &g, fg, max_x);
-            pen += g.metrics.advance_width;
+            pen += g.metrics.advance_width + extra;
         }
         pen.round() as i32
     }
 
+    /// Draw a canonical RFS Precision Silkscreen vector icon (`24×24u`, `1.75px` `square`/`miter`).
+    pub fn draw_icon(
+        &mut self,
+        kind: IconKind,
+        x: i32,
+        y: i32,
+        size_px: u32,
+        fg: Rgb,
+        max_x: i32,
+    ) {
+        let size = size_px.clamp(8, 64);
+        let mask = icons::rasterize_icon(kind, size);
+        let clip_r = max_x.min(self.clip_x1);
+        for row in 0..size {
+            let py = y + row as i32;
+            if py < self.clip_y0 || py >= self.clip_y1 {
+                continue;
+            }
+            let row_off = (row * size) as usize;
+            for col in 0..size {
+                let px = x + col as i32;
+                if px < self.clip_x0 || px >= clip_r {
+                    continue;
+                }
+                let a = mask[row_off + col as usize];
+                if a != 0 {
+                    self.blend_pixel(px, py, fg, a);
+                }
+            }
+        }
+    }
+
     /// Draw an RFS `D · Terminal Token` badge (`4px` radius, `badge_bg`, `1px` `badge_border`,
-    /// colored `[tag]` prefix + neutral label). Returns total rendered badge width.
+    /// optional Silkscreen icon + colored `[tag]` prefix + neutral label). Returns total width.
     #[allow(clippy::too_many_arguments)]
     pub fn draw_token_badge(
         &mut self,
@@ -267,16 +319,77 @@ impl<'a> Canvas<'a> {
         font_size: f32,
         max_x: i32,
     ) -> i32 {
-        let pad_x = 7;
-        let gap = if label.is_empty() { 0 } else { 5 };
-        let tag_w = fonts.measure_text(FontFace::MonoBold, tag, font_size) as i32;
+        self.draw_icon_token_badge(
+            fonts,
+            None,
+            x,
+            y,
+            h,
+            tag,
+            tag_color,
+            label,
+            label_color,
+            bg_override,
+            border_override,
+            palette,
+            font_size,
+            1.0,
+            max_x,
+        )
+    }
+
+    /// Draw an RFS `D · Terminal Token` badge with an optional leading Precision Silkscreen icon
+    /// scaled cleanly for HiDPI displays.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_icon_token_badge(
+        &mut self,
+        fonts: &mut FontAtlas,
+        icon: Option<IconKind>,
+        x: i32,
+        y: i32,
+        h: i32,
+        tag: &str,
+        tag_color: Rgb,
+        label: &str,
+        label_color: Rgb,
+        bg_override: Option<Rgb>,
+        border_override: Option<Rgb>,
+        palette: &Palette,
+        font_size: f32,
+        scale: f64,
+        max_x: i32,
+    ) -> i32 {
+        let s = scale.clamp(1.0, 4.0);
+        let pad_x = (7.0 * s).round() as i32;
+        let icon_sz = if icon.is_some() {
+            (13.0 * s).round() as u32
+        } else {
+            0
+        };
+        let icon_gap = if icon.is_some() && (!tag.is_empty() || !label.is_empty()) {
+            (5.0 * s).round() as i32
+        } else {
+            0
+        };
+        let gap = if !tag.is_empty() && !label.is_empty() {
+            (5.0 * s).round() as i32
+        } else {
+            0
+        };
+        let tag_w = if tag.is_empty() {
+            0
+        } else {
+            fonts.measure_text(FontFace::MonoBold, tag, font_size) as i32
+        };
         let lbl_w = if label.is_empty() {
             0
         } else {
             fonts.measure_text(FontFace::MonoRegular, label, font_size) as i32
         };
-        let total_w = (pad_x * 2 + tag_w + gap + lbl_w).min((max_x - x).max(0));
-        if total_w < 14 {
+        let radius = (4.0 * s).round().clamp(4.0, 8.0) as i32;
+        let total_w = (pad_x * 2 + icon_sz as i32 + icon_gap + tag_w + gap + lbl_w)
+            .min((max_x - x).max(0));
+        if total_w < (14.0 * s).round() as i32 {
             return 0;
         }
 
@@ -285,30 +398,43 @@ impl<'a> Canvas<'a> {
             y,
             total_w,
             h,
-            4,
+            radius,
             bg_override.unwrap_or(palette.badge_bg),
             Some(border_override.unwrap_or(palette.badge_border)),
         );
 
         let ascent = fonts.ui_ascent(font_size);
         let baseline = y + (h + ascent) / 2 - 1;
-        let inner_max = x + total_w - 4;
-        let next_x = self.draw_text(
-            fonts,
-            FontFace::MonoBold,
-            tag,
-            x + pad_x,
-            baseline,
-            font_size,
-            tag_color,
-            inner_max,
-        );
-        if !label.is_empty() && next_x + gap < inner_max {
+        let inner_max = x + total_w - (4.0 * s).round() as i32;
+        let mut cursor = x + pad_x;
+        if let Some(kind) = icon {
+            if cursor + icon_sz as i32 <= inner_max {
+                let iy = y + (h - icon_sz as i32) / 2;
+                self.draw_icon(kind, cursor, iy, icon_sz, tag_color, inner_max);
+                cursor += icon_sz as i32 + icon_gap;
+            }
+        }
+        if !tag.is_empty() && cursor < inner_max {
+            cursor = self.draw_text(
+                fonts,
+                FontFace::MonoBold,
+                tag,
+                cursor,
+                baseline,
+                font_size,
+                tag_color,
+                inner_max,
+            );
+            if !label.is_empty() {
+                cursor += gap;
+            }
+        }
+        if !label.is_empty() && cursor < inner_max {
             self.draw_text(
                 fonts,
                 FontFace::MonoRegular,
                 label,
-                next_x + gap,
+                cursor,
                 baseline,
                 font_size,
                 label_color,
@@ -318,9 +444,17 @@ impl<'a> Canvas<'a> {
         total_w
     }
 
-    /// Pixel-exact geometric rendering for Unicode box-drawing (`U+2500..U+257F`)
-    /// and block elements (`U+2580..U+259F`). Returns `true` if handled geometrically.
+    /// Pixel-exact geometric rendering for Unicode box-drawing (`U+2500..U+257F`),
+    /// block elements (`U+2580..U+259F`), and cell-fitted em-dash (`U+2014`) so tables
+    /// and dashes never bleed into adjacent monospace columns.
     pub fn draw_box_or_block(&mut self, ch: char, x: i32, y: i32, w: i32, h: i32, fg: Rgb) -> bool {
+        if ch == '—' {
+            let cy = y + h / 2;
+            let t = (h / 14).max(1);
+            let pad = (w / 10).max(1);
+            self.fill_rect(x + pad, cy - t / 2, (w - pad * 2).max(1), t, fg);
+            return true;
+        }
         let code = ch as u32;
         if !(0x2500..=0x259F).contains(&code) {
             return false;

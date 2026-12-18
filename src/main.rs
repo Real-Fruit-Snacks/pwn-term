@@ -228,7 +228,7 @@ fn run_subcommand(
                         if !c.section.is_empty() {
                             console.info(&c.section);
                         }
-                        println!("  {filled}");
+                        console.prompt(&filled);
                         if !rem.is_empty() {
                             console.warn(&format!("unfilled: {}", rem.join(", ")));
                         }
@@ -252,7 +252,7 @@ fn run_subcommand(
                     .collect();
                 println!("{}", serde_json::to_string_pretty(&list).unwrap());
             } else if snap.playbooks.is_empty() {
-                console.info("0 playbooks found — run `tool install playbooks` in pwn-broker");
+                console.empty("0 playbooks installed — run `tool install playbooks` in pwn-broker");
             } else {
                 for p in &snap.playbooks {
                     println!("{:<28}  {}", p.rel, p.title);

@@ -146,52 +146,101 @@ pub enum Command {
     },
 }
 
-/// RFS console writer respecting `NO_COLOR`, `TERM=dumb`, and TTY detection.
-pub struct Console {
-    color: bool,
+/// Terminal color capability level respecting `NO_COLOR`, `TERM=dumb`, and TTY detection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ColorLevel {
+    None,
+    Ansi16,
+    Truecolor,
 }
 
-impl Console {
-    pub fn detect() -> Self {
+impl ColorLevel {
+    fn detect(is_tty: bool) -> Self {
         let no_color = std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty());
         let dumb = std::env::var("TERM")
             .map(|t| t.eq_ignore_ascii_case("dumb"))
             .unwrap_or(false);
-        let tty = std::io::stdout().is_terminal() && std::io::stderr().is_terminal();
+        if !is_tty || no_color || dumb {
+            return Self::None;
+        }
+        let colorterm = std::env::var("COLORTERM")
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        let truecolor = colorterm.contains("truecolor")
+            || colorterm.contains("24bit")
+            || std::env::var_os("WT_SESSION").is_some()
+            || std::env::var_os("TERM_PROGRAM").is_some()
+            || std::env::var("TERM")
+                .map(|t| t.contains("256color") || t.contains("direct"))
+                .unwrap_or(false);
+        if truecolor {
+            Self::Truecolor
+        } else {
+            Self::Ansi16
+        }
+    }
+}
+
+/// RFS console writer respecting `NO_COLOR`, `TERM=dumb`, TTY detection, and Truecolor/ANSI-16
+/// tokens (`[ok]`, `[i]`, `[!]`, `[x]`, `$`, `[empty]`).
+pub struct Console {
+    stdout_color: ColorLevel,
+    stderr_color: ColorLevel,
+}
+
+impl Console {
+    pub fn detect() -> Self {
         Self {
-            color: tty && !no_color && !dumb,
+            stdout_color: ColorLevel::detect(std::io::stdout().is_terminal()),
+            stderr_color: ColorLevel::detect(std::io::stderr().is_terminal()),
         }
     }
 
     pub fn ok(&self, msg: &str) {
-        if self.color {
-            println!("\x1b[38;2;61;220;151m[ok]\x1b[0m {msg}");
-        } else {
-            println!("[ok] {msg}");
+        match self.stdout_color {
+            ColorLevel::Truecolor => println!("\x1b[38;2;61;220;151m[ok]\x1b[0m {msg}"),
+            ColorLevel::Ansi16 => println!("\x1b[32m[ok]\x1b[0m {msg}"),
+            ColorLevel::None => println!("[ok] {msg}"),
         }
     }
 
     pub fn info(&self, msg: &str) {
-        if self.color {
-            println!("\x1b[38;2;116;184;232m[i]\x1b[0m  {msg}");
-        } else {
-            println!("[i]  {msg}");
+        match self.stdout_color {
+            ColorLevel::Truecolor => println!("\x1b[38;2;116;184;232m[i]\x1b[0m  {msg}"),
+            ColorLevel::Ansi16 => println!("\x1b[36m[i]\x1b[0m  {msg}"),
+            ColorLevel::None => println!("[i]  {msg}"),
+        }
+    }
+
+    pub fn empty(&self, msg: &str) {
+        match self.stdout_color {
+            ColorLevel::Truecolor => println!("\x1b[38;2;116;184;232m[empty]\x1b[0m {msg}"),
+            ColorLevel::Ansi16 => println!("\x1b[36m[empty]\x1b[0m {msg}"),
+            ColorLevel::None => println!("[empty] {msg}"),
+        }
+    }
+
+    pub fn prompt(&self, cmd: &str) {
+        match self.stdout_color {
+            ColorLevel::Truecolor => println!("  \x1b[38;2;255;146;84m$\x1b[0m {cmd}"),
+            ColorLevel::Ansi16 => println!("  \x1b[91m$\x1b[0m {cmd}"),
+            ColorLevel::None => println!("  $ {cmd}"),
         }
     }
 
     pub fn warn(&self, msg: &str) {
-        if self.color {
-            eprintln!("\x1b[38;2;255;194;71m[!]\x1b[0m  {msg}");
-        } else {
-            eprintln!("[!]  {msg}");
+        match self.stderr_color {
+            ColorLevel::Truecolor => eprintln!("\x1b[38;2;255;194;71m[!]\x1b[0m  {msg}"),
+            ColorLevel::Ansi16 => eprintln!("\x1b[33m[!]\x1b[0m  {msg}"),
+            ColorLevel::None => eprintln!("[!]  {msg}"),
         }
     }
 
     pub fn fail(&self, msg: &str) {
-        if self.color {
-            eprintln!("\x1b[38;2;255;92;108m[x]\x1b[0m  {msg}");
-        } else {
-            eprintln!("[x]  {msg}");
+        match self.stderr_color {
+            ColorLevel::Truecolor => eprintln!("\x1b[38;2;255;92;108m[x]\x1b[0m  {msg}"),
+            ColorLevel::Ansi16 => eprintln!("\x1b[31m[x]\x1b[0m  {msg}"),
+            ColorLevel::None => eprintln!("[x]  {msg}"),
         }
     }
 }

@@ -14,11 +14,12 @@ use crate::terminal::Pane;
 use crate::theme::{Palette, Rgb};
 use crate::ui::canvas::Canvas;
 use crate::ui::font::{CellMetrics, FontAtlas, FontFace};
+use crate::ui::icons::{self, IconKind};
 use crate::ui::palette::{BadgeKind, CommandPalette};
 
-pub const TAB_BAR_H: u32 = 34;
+pub const TAB_BAR_H: u32 = 36;
 pub const HORIZON_RULE_H: u32 = 2;
-pub const STATUS_HUD_H: u32 = 32;
+pub const STATUS_HUD_H: u32 = 34;
 pub const PANE_HEADER_H: u32 = 22;
 
 #[inline]
@@ -268,33 +269,39 @@ fn render_tab_bar(
 
     let font_sz = scaled_f32(12.0, scale);
     let small_sz = scaled_f32(11.0, scale);
-    let badge_h = scaled_i32(22, scale);
+    let badge_h = scaled_i32(23, scale);
     let badge_y = (h - badge_h) / 2;
 
     // Right-side controls first so we know max_x for tabs
     let theme_lbl = palette.kind.label();
-    let theme_w =
-        (fonts.measure_text(FontFace::MonoRegular, theme_lbl, small_sz) as i32) + scaled_i32(18, scale);
+    let theme_icon = if palette.kind.is_dark() {
+        IconKind::Moon
+    } else {
+        IconKind::Sun
+    };
+    let theme_icon_col = if palette.kind.is_dark() {
+        palette.steel_ink
+    } else {
+        palette.beacon_ink
+    };
+    let theme_w = measure_icon_badge(fonts, Some(theme_icon), "", theme_lbl, small_sz, scale);
     let theme_x = w - theme_w - scaled_i32(8, scale);
-    canvas.fill_rounded_rect(
+    canvas.draw_icon_token_badge(
+        fonts,
+        Some(theme_icon),
         theme_x,
         badge_y,
-        theme_w,
         badge_h,
-        4,
-        palette.badge_bg,
-        Some(palette.badge_border),
-    );
-    let asc = fonts.ui_ascent(small_sz);
-    canvas.draw_text(
-        fonts,
-        FontFace::MonoRegular,
+        "",
+        theme_icon_col,
         theme_lbl,
-        theme_x + scaled_i32(9, scale),
-        badge_y + (badge_h + asc) / 2 - 1,
-        small_sz,
         palette.fg_dim,
-        theme_x + theme_w - 4,
+        None,
+        None,
+        palette,
+        small_sz,
+        scale,
+        theme_x + theme_w,
     );
     hit.theme_toggle_btn = Some(Rect {
         x: theme_x.max(0) as u32,
@@ -303,10 +310,17 @@ fn render_tab_bar(
         h: badge_h.max(0) as u32,
     });
 
-    let hl_w = scaled_i32(74, scale);
+    let hl_icon = if hl_enabled {
+        IconKind::Eye
+    } else {
+        IconKind::EyeOff
+    };
+    let hl_lbl = if hl_enabled { "ON" } else { "OFF" };
+    let hl_w = measure_icon_badge(fonts, Some(hl_icon), "[hl]", hl_lbl, small_sz, scale);
     let hl_x = theme_x - hl_w - scaled_i32(6, scale);
-    canvas.draw_token_badge(
+    canvas.draw_icon_token_badge(
         fonts,
+        Some(hl_icon),
         hl_x,
         badge_y,
         badge_h,
@@ -316,7 +330,7 @@ fn render_tab_bar(
         } else {
             palette.fg_dim
         },
-        if hl_enabled { "ON" } else { "OFF" },
+        hl_lbl,
         if hl_enabled {
             palette.fg
         } else {
@@ -326,6 +340,7 @@ fn render_tab_bar(
         None,
         palette,
         small_sz,
+        scale,
         hl_x + hl_w,
     );
     hit.hl_toggle_btn = Some(Rect {
@@ -335,26 +350,39 @@ fn render_tab_bar(
         h: badge_h.max(0) as u32,
     });
 
-    let tabs_max_x = (hl_x - scaled_i32(38, scale)).max(scaled_i32(120, scale));
+    let tabs_max_x = (hl_x - scaled_i32(38, scale)).max(scaled_i32(140, scale));
 
-    // Brand identifier token on far left
+    // `[dwg] rfs-06` Product Tile + `Big Shoulders Stencil` `PWN-TERM` header lockup
     let mut x = scaled_i32(8, scale);
-    let brand_w = canvas.draw_token_badge(
+    let tile_sz = scaled_u32(22, scale);
+    let tile_y = (h - tile_sz as i32) / 2;
+    icons::draw_product_tile(canvas, x, tile_y, tile_sz);
+    x += tile_sz as i32 + scaled_i32(7, scale);
+
+    let stencil_sz = scaled_f32(18.0, scale);
+    let stencil_base = (h + fonts.display_ascent(stencil_sz)) / 2 - scaled_i32(1, scale);
+    let wordmark_end = canvas.draw_tracked_text(
         fonts,
+        FontFace::DisplayStencil,
+        "PWN-TERM",
         x,
-        badge_y,
-        badge_h,
-        ">_",
-        palette.beacon_ink,
-        "pwn-term",
+        stencil_base,
+        stencil_sz,
+        0.055,
         palette.fg,
-        Some(palette.chrome_surface),
-        Some(palette.border),
-        palette,
-        scaled_f32(11.5, scale),
         tabs_max_x,
     );
-    x += brand_w + scaled_i32(10, scale);
+    let div_x = wordmark_end + scaled_i32(10, scale);
+    if div_x < tabs_max_x {
+        canvas.fill_rect(
+            div_x,
+            scaled_i32(8, scale),
+            1,
+            h - scaled_i32(16, scale),
+            palette.border,
+        );
+    }
+    x = div_x + scaled_i32(10, scale);
 
     // Tabs
     let max_tab_w = ((tabs_max_x - x) / (tabs.len().max(1) as i32))
@@ -381,11 +409,11 @@ fn render_tab_bar(
             raw_title
         };
 
-        let rec_extra = if any_rec { scaled_i32(32, scale) } else { 0 };
+        let rec_extra = if any_rec { scaled_i32(48, scale) } else { 0 };
         let tab_w = (fonts.measure_text(FontFace::UiBold, &label, font_sz) as i32
             + scaled_i32(44, scale)
             + rec_extra)
-            .clamp(scaled_i32(92, scale), max_tab_w.max(scaled_i32(240, scale)))
+            .clamp(scaled_i32(92, scale), max_tab_w.max(scaled_i32(250, scale)))
             .min(tabs_max_x - x);
 
         let bg = if is_active {
@@ -423,6 +451,17 @@ fn render_tab_bar(
         );
         let mut text_x = num_end + scaled_i32(7, scale);
         if any_rec {
+            let rec_ico = scaled_u32(12, scale);
+            let rec_iy = tab_top + (tab_h - rec_ico as i32) / 2;
+            canvas.draw_icon(
+                IconKind::Video,
+                text_x,
+                rec_iy,
+                rec_ico,
+                palette.fault_ink,
+                x + tab_w - 6,
+            );
+            text_x += rec_ico as i32 + scaled_i32(4, scale);
             let rec_end = canvas.draw_text(
                 fonts,
                 FontFace::MonoBold,
@@ -433,7 +472,7 @@ fn render_tab_bar(
                 palette.fault_ink,
                 x + tab_w - 6,
             );
-            text_x = rec_end + scaled_i32(5, scale);
+            text_x = rec_end + scaled_i32(6, scale);
         }
         canvas.draw_text(
             fonts,
@@ -466,7 +505,7 @@ fn render_tab_bar(
         x += tab_w + scaled_i32(4, scale);
     }
 
-    // New tab `+` button
+    // New tab `+` button (canonical Precision Silkscreen `plus` icon)
     let plus_w = scaled_i32(26, scale);
     if x + plus_w <= hl_x - scaled_i32(6, scale) {
         canvas.fill_rounded_rect(
@@ -474,22 +513,14 @@ fn render_tab_bar(
             badge_y,
             plus_w,
             badge_h,
-            4,
+            scaled_i32(4, scale).clamp(4, 8),
             palette.badge_bg,
             Some(palette.badge_border),
         );
-        let plus_sz = scaled_f32(14.0, scale);
-        let base_y = badge_y + (badge_h + fonts.ui_ascent(plus_sz)) / 2 - 1;
-        canvas.draw_text(
-            fonts,
-            FontFace::MonoBold,
-            "+",
-            x + scaled_i32(8, scale),
-            base_y,
-            plus_sz,
-            palette.steel_ink,
-            x + plus_w - 2,
-        );
+        let plus_ico = scaled_u32(13, scale);
+        let ix = x + (plus_w - plus_ico as i32) / 2;
+        let iy = badge_y + (badge_h - plus_ico as i32) / 2;
+        canvas.draw_icon(IconKind::Plus, ix, iy, plus_ico, palette.steel_ink, x + plus_w - 2);
         hit.new_tab_btn = Some(Rect {
             x: x.max(0) as u32,
             y: badge_y.max(0) as u32,
@@ -497,6 +528,44 @@ fn render_tab_bar(
             h: badge_h.max(0) as u32,
         });
     }
+}
+
+fn measure_icon_badge(
+    fonts: &mut FontAtlas,
+    icon: Option<IconKind>,
+    tag: &str,
+    label: &str,
+    font_size: f32,
+    scale: f64,
+) -> i32 {
+    let s = scale.clamp(1.0, 4.0);
+    let pad_x = (7.0 * s).round() as i32;
+    let icon_w = if icon.is_some() {
+        (13.0 * s).round() as i32
+    } else {
+        0
+    };
+    let icon_gap = if icon.is_some() && (!tag.is_empty() || !label.is_empty()) {
+        (5.0 * s).round() as i32
+    } else {
+        0
+    };
+    let gap = if !tag.is_empty() && !label.is_empty() {
+        (5.0 * s).round() as i32
+    } else {
+        0
+    };
+    let tag_w = if tag.is_empty() {
+        0
+    } else {
+        fonts.measure_text(FontFace::MonoBold, tag, font_size) as i32
+    };
+    let lbl_w = if label.is_empty() {
+        0
+    } else {
+        fonts.measure_text(FontFace::MonoRegular, label, font_size) as i32
+    };
+    pad_x * 2 + icon_w + icon_gap + tag_w + gap + lbl_w
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -562,7 +631,16 @@ fn render_pane(
         let mut px = hx + scaled_i32(8, scale);
         let base_y = hy + (hh + fonts.ui_ascent(hdr_sz)) / 2 - 1;
         let max_x = hx + hw - scaled_i32(8, scale);
+        let hdr_ico = scaled_u32(12, scale);
+        let hdr_iy = hy + (hh - hdr_ico as i32) / 2;
 
+        let backend_col = if is_tab_active_pane {
+            palette.steel_ink
+        } else {
+            palette.fg_dim
+        };
+        canvas.draw_icon(IconKind::Terminal, px, hdr_iy, hdr_ico, backend_col, max_x);
+        px += hdr_ico as i32 + scaled_i32(5, scale);
         let backend_lbl = pane.backend.short_label();
         px = canvas.draw_text(
             fonts,
@@ -571,11 +649,7 @@ fn render_pane(
             px,
             base_y,
             hdr_sz,
-            if is_tab_active_pane {
-                palette.steel_ink
-            } else {
-                palette.fg_dim
-            },
+            backend_col,
             max_x,
         ) + scaled_i32(10, scale);
 
@@ -585,6 +659,8 @@ fn render_pane(
                 .and_then(|t| t.primary_address())
                 .map(|ip| format!(" {ip}"))
                 .unwrap_or_default();
+            canvas.draw_icon(IconKind::Capture, px, hdr_iy, hdr_ico, palette.beacon_ink, max_x);
+            px += hdr_ico as i32 + scaled_i32(4, scale);
             px = canvas.draw_text(
                 fonts,
                 FontFace::MonoBold,
@@ -598,6 +674,8 @@ fn render_pane(
         }
 
         if let Some((rec_tgt, secs)) = pane.recorder.status() {
+            canvas.draw_icon(IconKind::Video, px, hdr_iy, hdr_ico, palette.fault_ink, max_x);
+            px += hdr_ico as i32 + scaled_i32(4, scale);
             px = canvas.draw_text(
                 fonts,
                 FontFace::MonoBold,
@@ -1008,42 +1086,45 @@ fn render_status_hud(
     canvas.fill_rect(0, y0, w, h, palette.chrome_bg);
     canvas.fill_rect(0, y0, w, 1, palette.border);
 
-    let badge_h = scaled_i32(22, scale);
+    let badge_h = scaled_i32(23, scale);
     let badge_y = y0 + (h - badge_h) / 2 + 1;
     let sz = scaled_f32(11.0, scale);
     let gap = scaled_i32(6, scale);
+    let logical_w = (width as f64 / scale.clamp(1.0, 4.0)).round() as u32;
 
     // Right-side summary first (elapsed timer + palette hint)
     let mut right_x = w - scaled_i32(8, scale);
-    let hint = "Ctrl+K palette";
-    let hint_w = fonts.measure_text(FontFace::MonoRegular, hint, sz) as i32 + scaled_i32(14, scale);
+    let hint = if logical_w >= 1360 {
+        "Ctrl+K palette"
+    } else {
+        "Ctrl+K"
+    };
+    let hint_w = measure_icon_badge(fonts, Some(IconKind::Terminal), "", hint, sz, scale);
     right_x -= hint_w;
-    canvas.fill_rounded_rect(
+    canvas.draw_icon_token_badge(
+        fonts,
+        Some(IconKind::Terminal),
         right_x,
         badge_y,
-        hint_w,
         badge_h,
-        4,
-        palette.badge_bg,
-        Some(palette.badge_border),
-    );
-    let asc = fonts.ui_ascent(sz);
-    canvas.draw_text(
-        fonts,
-        FontFace::MonoRegular,
+        "",
+        palette.steel_ink,
         hint,
-        right_x + scaled_i32(7, scale),
-        badge_y + (badge_h + asc) / 2 - 1,
-        sz,
         palette.fg_dim,
-        right_x + hint_w - 4,
+        None,
+        None,
+        palette,
+        sz,
+        scale,
+        right_x + hint_w,
     );
 
     if let Some(elapsed) = snapshot.elapsed_hhmm() {
-        let ew = fonts.measure_text(FontFace::MonoBold, &elapsed, sz) as i32 + scaled_i32(16, scale);
+        let ew = measure_icon_badge(fonts, Some(IconKind::Clock), &elapsed, "", sz, scale);
         right_x -= ew + gap;
-        canvas.draw_token_badge(
+        canvas.draw_icon_token_badge(
             fonts,
+            Some(IconKind::Clock),
             right_x,
             badge_y,
             badge_h,
@@ -1055,18 +1136,18 @@ fn render_status_hud(
             None,
             palette,
             sz,
+            scale,
             right_x + ew,
         );
     }
 
     if !snapshot.creds.is_empty() {
         let lbl = format!("{}", snapshot.creds.len());
-        let cw = fonts.measure_text(FontFace::MonoBold, "[cred]", sz) as i32
-            + fonts.measure_text(FontFace::MonoRegular, &lbl, sz) as i32
-            + scaled_i32(19, scale);
+        let cw = measure_icon_badge(fonts, Some(IconKind::Key), "[cred]", &lbl, sz, scale);
         right_x -= cw + gap;
-        canvas.draw_token_badge(
+        canvas.draw_icon_token_badge(
             fonts,
+            Some(IconKind::Key),
             right_x,
             badge_y,
             badge_h,
@@ -1078,18 +1159,18 @@ fn render_status_hud(
             None,
             palette,
             sz,
+            scale,
             right_x + cw,
         );
     }
 
     if !snapshot.playbooks.is_empty() {
         let lbl = format!("{}", snapshot.playbooks.len());
-        let pw = fonts.measure_text(FontFace::MonoBold, "[pb]", sz) as i32
-            + fonts.measure_text(FontFace::MonoRegular, &lbl, sz) as i32
-            + scaled_i32(19, scale);
+        let pw = measure_icon_badge(fonts, Some(IconKind::Book), "[pb]", &lbl, sz, scale);
         right_x -= pw + gap;
-        canvas.draw_token_badge(
+        canvas.draw_icon_token_badge(
             fonts,
+            Some(IconKind::Book),
             right_x,
             badge_y,
             badge_h,
@@ -1101,54 +1182,95 @@ fn render_status_hud(
             None,
             palette,
             sz,
+            scale,
             right_x + pw,
         );
     }
 
-    let left_max = (right_x - scaled_i32(8, scale)).max(scaled_i32(200, scale));
+    let left_max = (right_x - scaled_i32(8, scale)).max(scaled_i32(120, scale));
     let mut x = scaled_i32(8, scale);
+
+    // Helper: draw full badge if it fits, else compact label if it fits, else skip cleanly
+    // so HUD badges are never sliced mid-word on narrow or dense windows.
+    #[allow(clippy::too_many_arguments)]
+    let mut push_hud_badge = |canvas: &mut Canvas<'_>,
+                              fonts: &mut FontAtlas,
+                              icon: IconKind,
+                              tag: &str,
+                              tag_col: Rgb,
+                              full_lbl: &str,
+                              compact_lbl: Option<&str>,
+                              lbl_col: Rgb,
+                              bg_ovr: Option<Rgb>,
+                              border_ovr: Option<Rgb>| {
+        let full_w = measure_icon_badge(fonts, Some(icon), tag, full_lbl, sz, scale);
+        let chosen = if x + full_w <= left_max {
+            Some((full_lbl, full_w))
+        } else if let Some(cl) = compact_lbl {
+            let cw = measure_icon_badge(fonts, Some(icon), tag, cl, sz, scale);
+            if x + cw <= left_max {
+                Some((cl, cw))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        if let Some((lbl, bw)) = chosen {
+            canvas.draw_icon_token_badge(
+                fonts,
+                Some(icon),
+                x,
+                badge_y,
+                badge_h,
+                tag,
+                tag_col,
+                lbl,
+                lbl_col,
+                bg_ovr,
+                border_ovr,
+                palette,
+                sz,
+                scale,
+                x + bw,
+            );
+            x += bw + gap;
+        }
+    };
 
     // 1. Box badge
     if let Some(b) = &snapshot.active_box {
-        let lbl = format!("{} ({})", b.name, b.platform);
-        let bw = canvas.draw_token_badge(
+        let full = format!("{} ({})", b.name, b.platform);
+        push_hud_badge(
+            canvas,
             fonts,
-            x,
-            badge_y,
-            badge_h,
+            IconKind::Package,
             "[box]",
             palette.beacon_ink,
-            &lbl,
+            &full,
+            Some(b.name.as_str()),
             palette.fg,
             None,
             None,
-            palette,
-            sz,
-            left_max,
         );
-        x += bw + 6;
     } else {
         let lbl = if snapshot.broker_available {
             "no open box"
         } else {
             "standalone"
         };
-        let bw = canvas.draw_token_badge(
+        push_hud_badge(
+            canvas,
             fonts,
-            x,
-            badge_y,
-            badge_h,
+            IconKind::Package,
             "[box]",
             palette.fg_dim,
             lbl,
+            Some("none"),
             palette.fg_dim,
             None,
             None,
-            palette,
-            sz,
-            left_max,
         );
-        x += bw + 6;
     }
 
     // 2. Active target badge (pane override > box last_target)
@@ -1157,142 +1279,144 @@ fn render_status_hud(
         .and_then(|name| snapshot.target_by_name(name))
         .or_else(|| snapshot.current_target());
     if let Some(tgt) = active_target {
-        let lbl = match tgt.primary_address() {
-            Some(addr) => format!("{}  {}", tgt.name, addr),
+        let full = match tgt.primary_address() {
+            Some(addr) => format!("{} {addr}", tgt.name),
             None => tgt.name.clone(),
         };
-        let tw = canvas.draw_token_badge(
+        push_hud_badge(
+            canvas,
             fonts,
-            x,
-            badge_y,
-            badge_h,
+            IconKind::Capture,
             "[tgt]",
             palette.steel_ink,
-            &lbl,
+            &full,
+            Some(tgt.name.as_str()),
             palette.fg,
             None,
             None,
-            palette,
-            sz,
-            left_max,
         );
-        x += tw + 6;
     }
 
     // 3. VPN status badge
-    let (vpn_tag, vpn_tag_col, vpn_lbl, vpn_lbl_col) = if let Some(ip) = &snapshot.vpn.address {
-        ("[vpn]", palette.ok_ink, ip.as_str(), palette.fg)
-    } else if snapshot.vpn.running {
-        ("[vpn]", palette.warn_ink, "connecting", palette.warn_ink)
-    } else {
-        ("[!]", palette.warn_ink, "no vpn", palette.fg_dim)
-    };
-    let vw = canvas.draw_token_badge(
+    let (vpn_ico, vpn_tag, vpn_tag_col, vpn_lbl, vpn_compact, vpn_lbl_col) =
+        if let Some(ip) = &snapshot.vpn.address {
+            (
+                IconKind::Wifi,
+                "[vpn]",
+                palette.ok_ink,
+                ip.as_str(),
+                Some("up"),
+                palette.fg,
+            )
+        } else if snapshot.vpn.running {
+            (
+                IconKind::Wifi,
+                "[vpn]",
+                palette.warn_ink,
+                "connecting",
+                Some("..."),
+                palette.warn_ink,
+            )
+        } else {
+            (
+                IconKind::AlertTriangle,
+                "[!]",
+                palette.warn_ink,
+                "no vpn",
+                Some("off"),
+                palette.fg_dim,
+            )
+        };
+    push_hud_badge(
+        canvas,
         fonts,
-        x,
-        badge_y,
-        badge_h,
+        vpn_ico,
         vpn_tag,
         vpn_tag_col,
         vpn_lbl,
+        vpn_compact,
         vpn_lbl_col,
         None,
         None,
-        palette,
-        sz,
-        left_max,
     );
-    x += vw + 6;
 
     // 4. Running scans badge
     if !snapshot.scans.is_empty() {
-        let lbl = if snapshot.scans.len() == 1 {
+        let full = if snapshot.scans.len() == 1 {
             format!("{} {}", snapshot.scans[0].target, snapshot.scans[0].plan)
         } else {
             format!("{} active", snapshot.scans.len())
         };
-        let sw = canvas.draw_token_badge(
+        let compact = format!("{}", snapshot.scans.len());
+        push_hud_badge(
+            canvas,
             fonts,
-            x,
-            badge_y,
-            badge_h,
+            IconKind::Sliders,
             "[scan]",
             palette.warn_ink,
-            &lbl,
+            &full,
+            Some(compact.as_str()),
             palette.fg,
             None,
             None,
-            palette,
-            sz,
-            left_max,
         );
-        x += sw + 6;
     }
 
     // 5. HTTP serve badge
     if let Some(srv) = &snapshot.serve {
-        let lbl = format!(":{} ({})", srv.port, srv.offered.len());
-        let sw = canvas.draw_token_badge(
+        let full = format!(":{} ({})", srv.port, srv.offered.len());
+        let compact = format!(":{}", srv.port);
+        push_hud_badge(
+            canvas,
             fonts,
-            x,
-            badge_y,
-            badge_h,
+            IconKind::Server,
             "[srv]",
             palette.steel_ink,
-            &lbl,
+            &full,
+            Some(compact.as_str()),
             palette.fg,
             None,
             None,
-            palette,
-            sz,
-            left_max,
         );
-        x += sw + 6;
     }
 
     // 6. Recording count badge (local panes + external `record` markers)
     let local_recs = panes.values().filter(|p| p.recorder.is_recording()).count();
     let total_recs = local_recs.max(snapshot.recordings.len());
     if total_recs > 0 {
-        let lbl = if let Some((tgt, secs)) = focused_pane.and_then(|p| p.recorder.status()) {
+        let full = if let Some((tgt, secs)) = focused_pane.and_then(|p| p.recorder.status()) {
             format!("{total_recs} · {tgt} {}", format_duration(secs))
         } else {
             format!("{total_recs} active")
         };
-        let rw = canvas.draw_token_badge(
+        let compact = format!("{total_recs}");
+        push_hud_badge(
+            canvas,
             fonts,
-            x,
-            badge_y,
-            badge_h,
+            IconKind::Video,
             "[rec]",
             palette.fault_ink,
-            &lbl,
+            &full,
+            Some(compact.as_str()),
             palette.fg,
             Some(palette.hl_fault_bg),
             Some(palette.fault_ink),
-            palette,
-            sz,
-            left_max,
         );
-        x += rw + 6;
     }
 
     // 7. Co-evolved IPC connected badge
     if snapshot.ipc_connected {
-        let _ = canvas.draw_token_badge(
+        push_hud_badge(
+            canvas,
             fonts,
-            x,
-            badge_y,
-            badge_h,
+            IconKind::Link,
             "[ipc]",
             palette.ok_ink,
             "live",
+            Some(""),
             palette.fg_dim,
             None,
             None,
-            palette,
-            sz,
-            left_max,
         );
     }
 }
@@ -1325,11 +1449,21 @@ fn render_search_bar(
     let sz_txt = scaled_f32(12.0, scale);
     let asc = fonts.ui_ascent(scaled_f32(12.5, scale));
     let base_y = by + (bh + asc) / 2 - 1;
+    let ico_sz = scaled_u32(14, scale);
+    let ico_x = bx + scaled_i32(9, scale);
+    canvas.draw_icon(
+        IconKind::Search,
+        ico_x,
+        by + (bh - ico_sz as i32) / 2,
+        ico_sz,
+        palette.beacon_ink,
+        bx + bw - scaled_i32(8, scale),
+    );
     let end = canvas.draw_text(
         fonts,
         FontFace::MonoBold,
         "[find]",
-        bx + scaled_i32(8, scale),
+        ico_x + ico_sz as i32 + scaled_i32(6, scale),
         base_y,
         sz_tag,
         palette.beacon_ink,
@@ -1394,26 +1528,45 @@ fn render_toast(
     toast: &Toast,
     scale: f64,
 ) {
-    let (tag, col) = match toast.kind {
-        ToastKind::Ok => ("[ok]", palette.ok_ink),
-        ToastKind::Info => ("[i]", palette.steel_ink),
-        ToastKind::Warn => ("[!]", palette.warn_ink),
-        ToastKind::Fail => ("[x]", palette.fault_ink),
+    let (ico, tag, col) = match toast.kind {
+        ToastKind::Ok => (IconKind::CheckCircle, "[ok]", palette.ok_ink),
+        ToastKind::Info => (IconKind::Info, "[i]", palette.steel_ink),
+        ToastKind::Warn => (IconKind::AlertTriangle, "[!]", palette.warn_ink),
+        ToastKind::Fail => (IconKind::XCircle, "[x]", palette.fault_ink),
     };
     let sz = scaled_f32(12.0, scale);
+    let ico_sz = scaled_u32(14, scale);
     let msg_w = fonts.measure_text(FontFace::MonoRegular, &toast.message, sz) as i32;
     let tag_w = fonts.measure_text(FontFace::MonoBold, tag, sz) as i32;
-    let bw = (tag_w + msg_w + scaled_i32(26, scale)).min(width as i32 - scaled_i32(32, scale));
-    let bh = scaled_i32(28, scale);
+    let bw = (ico_sz as i32 + tag_w + msg_w + scaled_i32(34, scale))
+        .min(width as i32 - scaled_i32(32, scale));
+    let bh = scaled_i32(30, scale);
     let bx = width as i32 - bw - scaled_i32(12, scale);
     let by = y as i32;
-    canvas.fill_rounded_rect(bx, by, bw, bh, 4, palette.chrome_elevated, Some(col));
+    canvas.fill_rounded_rect(
+        bx,
+        by,
+        bw,
+        bh,
+        scaled_i32(4, scale).clamp(4, 8),
+        palette.chrome_elevated,
+        Some(col),
+    );
     let base_y = by + (bh + fonts.ui_ascent(sz)) / 2 - 1;
+    let ix = bx + scaled_i32(9, scale);
+    canvas.draw_icon(
+        ico,
+        ix,
+        by + (bh - ico_sz as i32) / 2,
+        ico_sz,
+        col,
+        bx + bw - 6,
+    );
     let nx = canvas.draw_text(
         fonts,
         FontFace::MonoBold,
         tag,
-        bx + scaled_i32(9, scale),
+        ix + ico_sz as i32 + scaled_i32(6, scale),
         base_y,
         sz,
         col,
@@ -1445,8 +1598,12 @@ fn render_palette_modal(
 
     let mw = (width as i32 - scaled_i32(80, scale))
         .clamp(scaled_i32(420, scale).min(width as i32 - 16), scaled_i32(780, scale));
-    let mh = (height as i32 - scaled_i32(120, scale))
-        .clamp(scaled_i32(240, scale).min(height as i32 - 32), scaled_i32(520, scale));
+    let mh = if modal.placeholder_prompt.is_some() {
+        scaled_i32(198, scale).min(height as i32 - scaled_i32(64, scale))
+    } else {
+        (height as i32 - scaled_i32(120, scale))
+            .clamp(scaled_i32(240, scale).min(height as i32 - 32), scaled_i32(520, scale))
+    };
     let mx = (width as i32 - mw) / 2;
     let my = ((height as i32 - mh) / 3).max(scaled_i32(46, scale));
 
@@ -1464,6 +1621,15 @@ fn render_palette_modal(
     // Inline placeholder fill mode (when a playbook command still has `<Placeholder>`)
     if let Some(prompt) = &modal.placeholder_prompt {
         let base1 = my + scaled_i32(32, scale);
+        let fill_ico = scaled_u32(15, scale);
+        canvas.draw_icon(
+            IconKind::Terminal,
+            mx + scaled_i32(16, scale),
+            base1 - fill_ico as i32 + scaled_i32(2, scale),
+            fill_ico,
+            palette.beacon_ink,
+            mx + mw - scaled_i32(16, scale),
+        );
         canvas.draw_text(
             fonts,
             FontFace::MonoBold,
@@ -1473,7 +1639,7 @@ fn render_palette_modal(
                 prompt.pending.len(),
                 prompt.current_placeholder()
             ),
-            mx + scaled_i32(16, scale),
+            mx + scaled_i32(16, scale) + fill_ico as i32 + scaled_i32(7, scale),
             base1,
             scaled_f32(13.5, scale),
             palette.beacon_ink,
@@ -1491,16 +1657,24 @@ fn render_palette_modal(
             palette.bg,
             Some(palette.border_active),
         );
-        let input_txt = format!("{}_", prompt.current_input);
-        canvas.draw_text(
+        let input_sz = scaled_f32(13.5, scale);
+        let input_base = iy + (ih + fonts.ui_ascent(input_sz)) / 2 - 1;
+        let in_end = canvas.draw_text(
             fonts,
             FontFace::MonoRegular,
-            &input_txt,
+            &prompt.current_input,
             mx + scaled_i32(26, scale),
-            iy + scaled_i32(22, scale),
-            scaled_f32(13.5, scale),
+            input_base,
+            input_sz,
             palette.fg,
-            mx + mw - scaled_i32(24, scale),
+            mx + mw - scaled_i32(26, scale),
+        );
+        canvas.fill_rect(
+            (in_end + 2).min(mx + mw - scaled_i32(24, scale)),
+            iy + scaled_i32(7, scale),
+            2,
+            ih - scaled_i32(14, scale),
+            palette.beacon_ink,
         );
         // Live preview
         canvas.draw_text(
@@ -1549,18 +1723,28 @@ fn render_palette_modal(
         palette.bg,
         Some(palette.border_active),
     );
-    let prefix = if let Some(pb) = &modal.active_playbook {
-        format!("[pb:{pb}]")
+    let (q_ico, prefix) = if let Some(pb) = &modal.active_playbook {
+        (IconKind::Book, format!("[pb:{pb}]"))
     } else {
-        "[pwn]".to_string()
+        (IconKind::Search, "[pwn]".to_string())
     };
     let q_sz = scaled_f32(13.0, scale);
     let q_base = q_y + (q_h + fonts.ui_ascent(q_sz)) / 2 - 1;
+    let q_ico_sz = scaled_u32(14, scale);
+    let q_ico_x = mx + scaled_i32(20, scale);
+    canvas.draw_icon(
+        q_ico,
+        q_ico_x,
+        q_y + (q_h - q_ico_sz as i32) / 2,
+        q_ico_sz,
+        palette.beacon_ink,
+        mx + mw - scaled_i32(20, scale),
+    );
     let px = canvas.draw_text(
         fonts,
         FontFace::MonoBold,
         &prefix,
-        mx + scaled_i32(22, scale),
+        q_ico_x + q_ico_sz as i32 + scaled_i32(7, scale),
         q_base,
         scaled_f32(12.5, scale),
         palette.beacon_ink,
@@ -1673,18 +1857,30 @@ fn render_palette_modal(
                 );
             }
 
-            let badge_col = match item.badge_kind {
-                BadgeKind::Target => palette.beacon_ink,
-                BadgeKind::Cred => palette.magenta_ink,
-                BadgeKind::Playbook => palette.steel_ink,
-                BadgeKind::Serve => palette.ok_ink,
-                BadgeKind::Action => palette.warn_ink,
+            let (row_ico, badge_col) = match item.badge_kind {
+                BadgeKind::Target => (IconKind::Capture, palette.beacon_ink),
+                BadgeKind::Cred => (IconKind::Key, palette.magenta_ink),
+                BadgeKind::Playbook => (IconKind::Book, palette.steel_ink),
+                BadgeKind::Serve => (IconKind::Server, palette.ok_ink),
+                BadgeKind::Action => (IconKind::Terminal, palette.warn_ink),
             };
+            let row_ico_sz = scaled_u32(13, scale);
+            let row_ix = mx + scaled_i32(20, scale);
+            let row_iy = ry + scaled_i32(3, scale);
+            canvas.draw_icon(
+                row_ico,
+                row_ix,
+                row_iy,
+                row_ico_sz,
+                badge_col,
+                mx + mw - scaled_i32(20, scale),
+            );
+            let badge_x = row_ix + row_ico_sz as i32 + scaled_i32(7, scale);
             let nx = canvas.draw_text(
                 fonts,
                 FontFace::MonoBold,
                 &item.badge,
-                mx + scaled_i32(20, scale),
+                badge_x,
                 ry + scaled_i32(14, scale),
                 scaled_f32(11.0, scale),
                 badge_col,
@@ -1708,7 +1904,7 @@ fn render_palette_modal(
                 fonts,
                 FontFace::MonoRegular,
                 &item.subtitle,
-                mx + scaled_i32(20, scale),
+                badge_x,
                 ry + scaled_i32(28, scale),
                 scaled_f32(10.5, scale),
                 palette.fg_dim,
