@@ -24,6 +24,8 @@ copy_on_select = false
 padding_px = 8
 # "disabled" | "focused-only"
 osc52_clipboard = "disabled"
+# Set false to pass Ctrl+K through to readline (Ctrl+Shift+P always opens the palette)
+ctrl_k_opens_palette = true
 
 [backend]
 # "auto" | "local" | "wsl" | "ssh"

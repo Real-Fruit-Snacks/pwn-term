@@ -96,6 +96,8 @@ pub struct WindowConfig {
     pub copy_on_select: bool,
     pub padding_px: u32,
     pub osc52_clipboard: Osc52Policy,
+    /// Bind `Ctrl+K` to open the command palette on the primary screen (`Ctrl+Shift+P` always opens it).
+    pub ctrl_k_opens_palette: bool,
 }
 
 impl Default for WindowConfig {
@@ -107,6 +109,7 @@ impl Default for WindowConfig {
             copy_on_select: false,
             padding_px: 8,
             osc52_clipboard: Osc52Policy::Disabled,
+            ctrl_k_opens_palette: true,
         }
     }
 }

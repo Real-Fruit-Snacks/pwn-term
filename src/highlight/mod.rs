@@ -86,6 +86,7 @@ impl SemanticHighlighter {
         }
         let mut hasher = DefaultHasher::new();
         row_text.hash(&mut hasher);
+        col_by_byte.hash(&mut hasher);
         let key = (hasher.finish(), palette.kind as u8);
         if let Some(hit) = self.cache.get(&key) {
             return hit.clone();
@@ -116,7 +117,7 @@ impl SemanticHighlighter {
                 let Some(col_start) = byte_to_col(col_by_byte, start) else {
                     continue;
                 };
-                let Some(col_end) = byte_end_to_col(col_by_byte, end) else {
+                let Some(col_end) = byte_end_to_col(row_text, col_by_byte, end) else {
                     continue;
                 };
                 if col_end <= col_start {
@@ -141,12 +142,16 @@ impl SemanticHighlighter {
         accepted
     }
 
-    /// Look up a copyable highlighted token (IP, MAC, URL, hash, target hostname) at `col`.
-    pub fn copyable_token_at(spans: &[HighlightSpan], col: usize) -> Option<&str> {
+    /// Look up a copyable highlighted span (IP, MAC, URL, hash, target hostname) at `col`.
+    pub fn copyable_span_at(spans: &[HighlightSpan], col: usize) -> Option<&HighlightSpan> {
         spans
             .iter()
             .find(|s| s.style.copyable && col >= s.col_start && col < s.col_end)
-            .map(|s| s.matched_text.as_str())
+    }
+
+    /// Look up a copyable highlighted token text at `col`.
+    pub fn copyable_token_at(spans: &[HighlightSpan], col: usize) -> Option<&str> {
+        Self::copyable_span_at(spans, col).map(|s| s.matched_text.as_str())
     }
 }
 
@@ -157,7 +162,7 @@ fn byte_to_col(map: &[(usize, usize)], byte_idx: usize) -> Option<usize> {
     }
 }
 
-fn byte_end_to_col(map: &[(usize, usize)], byte_end: usize) -> Option<usize> {
+fn byte_end_to_col(row_text: &str, map: &[(usize, usize)], byte_end: usize) -> Option<usize> {
     if map.is_empty() {
         return None;
     }
@@ -166,11 +171,38 @@ fn byte_end_to_col(map: &[(usize, usize)], byte_end: usize) -> Option<usize> {
         Err(i) => {
             if i == 0 {
                 Some(map[0].1)
+            } else if i < map.len() {
+                Some(map[i].1)
             } else {
-                Some(map[i - 1].1 + 1)
+                let (last_b, last_c) = map[i - 1];
+                let width = row_text
+                    .get(last_b..)
+                    .and_then(|s| s.chars().next())
+                    .map(|c| if is_wide_char(c) { 2 } else { 1 })
+                    .unwrap_or(1);
+                Some(last_c + width)
             }
         }
     }
+}
+
+fn is_wide_char(c: char) -> bool {
+    matches!(
+        c as u32,
+        0x1100..=0x115F
+            | 0x2E80..=0x303E
+            | 0x3041..=0x33FF
+            | 0x3400..=0x4DBF
+            | 0x4E00..=0x9FFF
+            | 0xA000..=0xA4CF
+            | 0xAC00..=0xD7A3
+            | 0xF900..=0xFAFF
+            | 0xFE10..=0xFE19
+            | 0xFE30..=0xFE6F
+            | 0xFF01..=0xFF60
+            | 0xFFE0..=0xFFE6
+            | 0x20000..=0x2FFFD
+    )
 }
 
 /// Helper to build `(row_text, col_by_byte)` from an ASCII/UTF-8 test string.

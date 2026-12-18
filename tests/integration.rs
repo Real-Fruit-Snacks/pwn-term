@@ -202,6 +202,10 @@ fn end_to_end_semantic_highlighting_with_custom_rule() {
     let (_tmp, paths) = build_fixture();
     let mut snap = read_snapshot(&paths, None, false, 1);
     snap.vpn.address = Some("10.10.14.23".into());
+    // Use a synthetic Kali POSIX path in preview renders so local temp/user paths never appear.
+    if let Some(b) = snap.active_box.as_mut() {
+        b.folder_posix = "/home/kali/pwn-broker/active/2026-12-17_htb_forest".into();
+    }
 
     let mut cfg = HighlightConfig::default();
     cfg.custom_rules.push(CustomHighlightRule {
@@ -294,6 +298,10 @@ fn headless_framebuffer_renders_cyclorama_dawn_hud_and_palette() {
     let (_tmp, paths) = build_fixture();
     let mut snap = read_snapshot(&paths, None, false, 1);
     snap.vpn.address = Some("10.10.14.23".into());
+    // Use a synthetic Kali POSIX path in preview renders so local temp/user paths never appear.
+    if let Some(b) = snap.active_box.as_mut() {
+        b.folder_posix = "/home/kali/pwn-broker/active/2026-12-17_htb_forest".into();
+    }
 
     let w = 1280u32;
     let h = 720u32;
@@ -328,6 +336,7 @@ fn headless_framebuffer_renders_cyclorama_dawn_hud_and_palette() {
         Some(&toast),
         true,
         8,
+        1.0,
     );
 
     assert!(hit.hl_toggle_btn.is_some());
@@ -495,6 +504,7 @@ fn headless_split_terminal_renders_pentest_semantic_highlights() {
         None,
         true,
         8,
+        1.0,
     );
 
     assert_eq!(hit.panes.len(), 2);
@@ -556,6 +566,7 @@ fn headless_split_terminal_renders_pentest_semantic_highlights() {
         None,
         true,
         8,
+        1.0,
     );
     if let Ok(ppm_path) = std::env::var("PWN_TERM_DAY_PPM") {
         let mut ppm = Vec::with_capacity((w * h * 3) as usize + 32);
@@ -710,7 +721,7 @@ fn casttext_preserves_text_across_narrowing_resize_and_bounds_scroll() {
 #[test]
 fn broker_watcher_detects_in_place_target_ip_update() {
     let (_tmp, paths) = build_fixture();
-    let watcher = BrokerWatcher::start(paths.clone(), 80, None, false, None);
+    let watcher = BrokerWatcher::start(paths.clone(), 80, None, false, None, None);
     let snap1 = watcher.refresh_now();
     assert_eq!(snap1.current_target().unwrap().ips, vec!["10.10.10.161"]);
 
@@ -788,6 +799,7 @@ fn renderer_preserves_combining_marks_and_highlights_ipv6_and_adjacent_ipv4() {
             None,
             false,
             4,
+            1.0,
         );
         buf
     };
@@ -814,4 +826,274 @@ fn renderer_preserves_combining_marks_and_highlights_ipv6_and_adjacent_ipv4() {
     assert!(spans
         .iter()
         .any(|s| s.kind == RuleKind::Url && s.matched_text == "http://[2001:db8::1]:8080/wsman"));
+
+    // 3. `12:34:56` timestamp must NOT be flagged as IPv6, and `uid=0(root)` must match Win.
+    let line2 = "12:34:56 uid=0(root) gid=0(root)";
+    let map2: Vec<(usize, usize)> = line2
+        .char_indices()
+        .enumerate()
+        .map(|(col, (b, _))| (b, col))
+        .collect();
+    let spans2 = hl.scan_row(line2, &map2, &palette);
+    assert!(!spans2.iter().any(|s| s.kind == RuleKind::IpAddress));
+    assert!(spans2
+        .iter()
+        .any(|s| s.kind == RuleKind::Win && s.matched_text == "uid=0(root)"));
+
+    // 4. Target IP inside a URL must highlight as a full copyable URL (not discarded by BoxTarget).
+    let (_tmp, paths) = build_fixture();
+    let snap2 = read_snapshot(&paths, None, false, 1);
+    let mut hl2 = SemanticHighlighter::new(HighlightConfig::default(), Some(&snap2));
+    let url_line = "5985/tcp open http http://10.10.10.161:5985/wsman";
+    let url_map: Vec<(usize, usize)> = url_line
+        .char_indices()
+        .enumerate()
+        .map(|(col, (b, _))| (b, col))
+        .collect();
+    let url_spans = hl2.scan_row(url_line, &url_map, &palette);
+    assert!(url_spans
+        .iter()
+        .any(|s| s.kind == RuleKind::Url && s.matched_text == "http://10.10.10.161:5985/wsman"));
+
+    // 5. Cache must respect distinct `col_by_byte` column mappings for identical row text.
+    let shifted_text = "10.10.10.99";
+    let map_a: Vec<(usize, usize)> = shifted_text
+        .char_indices()
+        .enumerate()
+        .map(|(col, (b, _))| (b, col))
+        .collect();
+    let map_b: Vec<(usize, usize)> = shifted_text
+        .char_indices()
+        .enumerate()
+        .map(|(col, (b, _))| (b, col + 5))
+        .collect();
+    let sa = hl.scan_row(shifted_text, &map_a, &palette);
+    let sb = hl.scan_row(shifted_text, &map_b, &palette);
+    assert_eq!(sa[0].col_start, 0);
+    assert_eq!(sb[0].col_start, 5);
+}
+
+#[test]
+fn hardening_wsl_paths_playbooks_casttext_overflow_and_divider_clipping() {
+    // 1. WSL `posix_to_host` must block Windows drive injection and `..` escape.
+    let wsl_paths = BrokerPaths {
+        opt: PathBuf::from(r"\\wsl.localhost\kali-linux\opt\pwn-broker"),
+        home: PathBuf::from(r"\\wsl.localhost\kali-linux\home\kali\pwn-broker"),
+        wsl_distro: Some("kali-linux".into()),
+        opt_posix: "/opt/pwn-broker".into(),
+        home_posix: "/home/kali/pwn-broker".into(),
+    };
+    let drive_attempt = wsl_paths.posix_to_host(r"/tmp/C:\Windows\System32");
+    assert!(drive_attempt.starts_with(r"\\wsl.localhost\kali-linux"));
+    let dotdot_attempt = wsl_paths.posix_to_host("/../../Windows/System32");
+    assert!(dotdot_attempt.starts_with(r"\\wsl.localhost\kali-linux"));
+    assert!(!dotdot_attempt.to_string_lossy().contains(".."));
+
+    // 2. Single-pass `fill_placeholders` never re-substitutes placeholder text inside values.
+    let mut vars = std::collections::BTreeMap::new();
+    vars.insert("<Pass>".into(), "pa'ss<TargetIP>".into());
+    vars.insert("<TargetIP>".into(), "10.10.10.161".into());
+    let (filled, _) = fill_placeholders("nxc smb <TargetIP> -p '<Pass>'", &vars);
+    assert_eq!(filled, "nxc smb 10.10.10.161 -p 'pa'\\''ss<TargetIP>'");
+
+    // 3. `serve::sanitize_serve_address` neutralizes shell metacharacters.
+    assert_eq!(
+        pwn_term::broker::serve::sanitize_serve_address("10.10.14.23;echo hi"),
+        "127.0.0.1"
+    );
+    assert_eq!(
+        pwn_term::broker::serve::sanitize_serve_address("10.10.14.23"),
+        "10.10.14.23"
+    );
+
+    // 4. `IpcEndpoint::parse` rejects non-loopback TCP endpoints.
+    assert!(pwn_term::broker::ipc::IpcEndpoint::parse("tcp://192.168.1.5:47391").is_none());
+    assert!(pwn_term::broker::ipc::IpcEndpoint::parse("tcp://127.0.0.1:47391").is_some());
+
+    // 5. `casttext` handles extreme timestamps (1e308) and alt-screen shrink without panicking.
+    let tmp = TempDir::new().unwrap();
+    let cast = tmp.path().join("extreme.cast");
+    fs::write(
+        &cast,
+        concat!(
+            "{\"version\":3,\"term\":{\"cols\":40,\"rows\":10},\"timestamp\":1776400000,\"title\":\"forest dc01 box-1\"}\n",
+            "[1e308,\"o\",\"hello\\r\\n\"]\n",
+            "[0.1,\"o\",\"\\u001b[?1049hALT\"]\n",
+            "[0.1,\"r\",\"20x4\"]\n",
+            "[0.1,\"o\",\"\\u001b[?1049ldone\\r\\n\"]\n",
+        ),
+    )
+    .unwrap();
+    let rendered = render_text_copy(&cast, "forest", "box-1", "dc01").unwrap();
+    assert!(rendered.contains("hello"));
+    assert!(rendered.contains("done"));
+    assert_eq!(
+        pwn_term::record::casttext::infer_cast_metadata(&cast),
+        Some(("forest".into(), "dc01".into(), "box-1".into()))
+    );
+
+    // 6. Strict pane clipping: an over-wide pane with highlight background must never bleed onto the 1px divider.
+    let w = 800u32;
+    let h = 400u32;
+    let palette = ThemeKind::CycloramaDawn.palette();
+    let mut fonts = FontAtlas::new(None);
+    let metrics = fonts.cell_metrics(14.0, 1.25);
+    let snap = pwn_term::broker::model::BrokerSnapshot::default();
+    let mut hl = SemanticHighlighter::new(HighlightConfig::default(), None);
+    let modal = CommandPalette::default();
+    let left = Pane::new_headless(
+        1,
+        SessionBackend::Local {
+            shell: None,
+            cwd: None,
+        },
+        None,
+        90, // intentionally wider than half-width rect (~39 cells)
+        20,
+        b"STATUS_LOGON_FAILURE STATUS_LOGON_FAILURE STATUS_LOGON_FAILURE STATUS_LOGON_FAILURE\r\n",
+    );
+    let right = Pane::new_headless(
+        2,
+        SessionBackend::Local {
+            shell: None,
+            cwd: None,
+        },
+        None,
+        30,
+        20,
+        b"right\r\n",
+    );
+    let mut tab = Tab::new(1, 1);
+    tab.root.split_pane(1, SplitDir::Horizontal, 2);
+    let mut panes = HashMap::new();
+    panes.insert(1, left);
+    panes.insert(2, right);
+    let mut buf = vec![0u32; (w * h) as usize];
+    let hit = render_frame(
+        &mut buf,
+        w,
+        h,
+        &palette,
+        &mut fonts,
+        metrics,
+        &[tab],
+        0,
+        &panes,
+        &snap,
+        &mut hl,
+        &modal,
+        &SearchState::default(),
+        None,
+        true,
+        8,
+        1.0,
+    );
+    let div_x = hit.panes[0].outer.x + hit.panes[0].outer.w;
+    let div_y = hit.panes[0].grid_rect.y + 4;
+    let px = buf[(div_y * w + div_x) as usize];
+    assert_eq!(
+        px,
+        palette.border.to_u32(),
+        "left pane bled onto split divider pixel at x={div_x}, y={div_y}"
+    );
+}
+
+#[test]
+fn cli_binary_exit_codes_secret_masking_and_cast_text_safety() {
+    let bin = env!("CARGO_BIN_EXE_pwn-term");
+
+    // 1. `--version` exits 0 and prints version string.
+    let ver = std::process::Command::new(bin)
+        .arg("--version")
+        .output()
+        .unwrap();
+    assert_eq!(ver.status.code(), Some(0));
+    assert!(String::from_utf8_lossy(&ver.stdout).contains("pwn-term v"));
+
+    // 2. Invalid CLI flag exits 2.
+    let bad = std::process::Command::new(bin)
+        .arg("--not-a-valid-flag")
+        .output()
+        .unwrap();
+    assert_eq!(bad.status.code(), Some(2));
+
+    // 3. `status --json` and `playbooks <name>` mask secrets by default; `--include-secrets` reveals.
+    let (_tmp, paths) = build_fixture();
+    let st = std::process::Command::new(bin)
+        .env("NO_COLOR", "1")
+        .args([
+            "--broker-opt",
+            paths.opt.to_str().unwrap(),
+            "--broker-home",
+            paths.home.to_str().unwrap(),
+            "status",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(st.status.code(), Some(0));
+    let st_out = String::from_utf8_lossy(&st.stdout);
+    assert!(!st_out.contains("s3rvice"));
+    assert!(!st_out.contains("31d6cfe0d16ae931b73c59d7e0c089c0"));
+
+    let pb_masked = std::process::Command::new(bin)
+        .env("NO_COLOR", "1")
+        .args([
+            "--broker-opt",
+            paths.opt.to_str().unwrap(),
+            "--broker-home",
+            paths.home.to_str().unwrap(),
+            "playbooks",
+            "02-enum/smb",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(pb_masked.status.code(), Some(0));
+    assert!(!String::from_utf8_lossy(&pb_masked.stdout).contains("s3rvice"));
+
+    let pb_rev = std::process::Command::new(bin)
+        .env("NO_COLOR", "1")
+        .args([
+            "--broker-opt",
+            paths.opt.to_str().unwrap(),
+            "--broker-home",
+            paths.home.to_str().unwrap(),
+            "playbooks",
+            "02-enum/smb",
+            "--include-secrets",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(pb_rev.status.code(), Some(0));
+    assert!(String::from_utf8_lossy(&pb_rev.stdout).contains("s3rvice"));
+
+    // 4. `cast-text` infers box/target from header and refuses overwrite without `--force`.
+    let cast_tmp = TempDir::new().unwrap();
+    let cast_path = cast_tmp.path().join("demo.cast");
+    let mut w = CastWriter::create(cast_path.clone(), 80, 24, "forest dc01 box-1", Local::now()).unwrap();
+    w.write_output(b"hello world\r\n").unwrap();
+    w.finish().unwrap();
+
+    let ct1 = std::process::Command::new(bin)
+        .args(["cast-text", cast_path.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert_eq!(ct1.status.code(), Some(0));
+    let txt_content = fs::read_to_string(cast_path.with_extension("txt")).unwrap();
+    assert!(txt_content.contains("box      forest  box-1"));
+    assert!(txt_content.contains("target   dc01"));
+
+    // Second run without `--force` refuses overwrite (exit 1).
+    let ct2 = std::process::Command::new(bin)
+        .args(["cast-text", cast_path.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert_eq!(ct2.status.code(), Some(1));
+
+    // Third run with `--force` succeeds (exit 0).
+    let ct3 = std::process::Command::new(bin)
+        .args(["cast-text", "--force", cast_path.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert_eq!(ct3.status.code(), Some(0));
 }

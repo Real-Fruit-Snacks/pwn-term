@@ -73,14 +73,23 @@ pub fn encode_key(event: &KeyEvent, mods: ModifiersState, mode: TermMode) -> Opt
             _ => None,
         },
         Key::Character(s) => {
-            if ctrl {
+            // On Windows international keyboards, AltGr arrives as Control+Alt paired with a
+            // printable character in `event.text` (e.g. `@`, `{`, `}`, `\`, `|`, `~`).
+            let printable_text = event
+                .text
+                .as_deref()
+                .filter(|t| !t.is_empty() && t.chars().all(|c| !c.is_control()));
+            if ctrl && alt {
+                if let Some(txt) = printable_text {
+                    return Some(txt.as_bytes().to_vec());
+                }
                 let first = s.chars().next()?;
                 let byte = ctrl_char_to_byte(first)?;
-                if alt {
-                    Some(vec![0x1b, byte])
-                } else {
-                    Some(vec![byte])
-                }
+                Some(vec![0x1b, byte])
+            } else if ctrl {
+                let first = s.chars().next()?;
+                let byte = ctrl_char_to_byte(first)?;
+                Some(vec![byte])
             } else if alt {
                 let mut out = Vec::with_capacity(1 + s.len());
                 out.push(0x1b);
@@ -104,19 +113,87 @@ pub fn encode_key(event: &KeyEvent, mods: ModifiersState, mode: TermMode) -> Opt
 }
 
 /// Encode pasted clipboard/palette text respecting bracketed paste mode.
+///
+/// Iteratively strips nested 7-bit (`ESC[201~` / `ESC[200~`) and 8-bit C1 (`\u{009b}201~` /
+/// `\u{009b}200~`) bracketed-paste markers to a fixed point and strips remaining ESC / C1 CSI
+/// bytes so pasted text can never prematurely terminate bracketed paste or inject escapes.
 pub fn encode_paste(text: &str, mode: TermMode) -> Vec<u8> {
-    let normalized = text.replace("\r\n", "\r").replace('\n', "\r");
+    let mut cleaned = text.replace("\r\n", "\r").replace('\n', "\r");
+    loop {
+        let next = cleaned
+            .replace("\x1b[201~", "")
+            .replace("\x1b[200~", "")
+            .replace("\u{009b}201~", "")
+            .replace("\u{009b}200~", "");
+        if next.len() == cleaned.len() {
+            cleaned = next;
+            break;
+        }
+        cleaned = next;
+    }
+    let safe: String = cleaned
+        .chars()
+        .filter(|&c| c != '\x1b' && c != '\u{009b}')
+        .collect();
+
     if mode.contains(TermMode::BRACKETED_PASTE) {
-        let mut out = Vec::with_capacity(normalized.len() + 12);
+        let mut out = Vec::with_capacity(safe.len() + 12);
         out.extend_from_slice(b"\x1b[200~");
-        // Strip nested paste-end escape sequences for safety.
-        let safe = normalized.replace("\x1b[201~", "");
         out.extend_from_slice(safe.as_bytes());
         out.extend_from_slice(b"\x1b[201~");
         out
     } else {
-        normalized.into_bytes()
+        safe.into_bytes()
     }
+}
+
+/// Encode an SGR (1006) or legacy X10 mouse event when the terminal app enabled mouse reporting.
+pub fn encode_mouse_event(
+    mode: TermMode,
+    button_code: u8,
+    col_zero_based: usize,
+    row_zero_based: usize,
+    pressed: bool,
+) -> Option<Vec<u8>> {
+    if !mode.intersects(TermMode::MOUSE_MODE) {
+        return None;
+    }
+    let col = col_zero_based.saturating_add(1);
+    let row = row_zero_based.saturating_add(1);
+    if mode.contains(TermMode::SGR_MOUSE) {
+        let suffix = if pressed { 'M' } else { 'm' };
+        Some(format!("\x1b[<{button_code};{col};{row}{suffix}").into_bytes())
+    } else if pressed && col <= 223 && row <= 223 {
+        Some(vec![
+            0x1b,
+            b'[',
+            b'M',
+            button_code.saturating_add(32),
+            (col as u8).saturating_add(32),
+            (row as u8).saturating_add(32),
+        ])
+    } else {
+        None
+    }
+}
+
+/// Encode vertical wheel scrolling inside alternate-screen applications (`vim`, `less`, `man`)
+/// when mouse reporting is not enabled.
+pub fn encode_alt_scroll(delta_lines: i32, mode: TermMode) -> Vec<u8> {
+    let app_cursor = mode.contains(TermMode::APP_CURSOR);
+    let seq: &[u8] = if delta_lines > 0 {
+        if app_cursor { b"\x1bOA" } else { b"\x1b[A" }
+    } else if app_cursor {
+        b"\x1bOB"
+    } else {
+        b"\x1b[B"
+    };
+    let count = delta_lines.unsigned_abs().min(10) as usize;
+    let mut out = Vec::with_capacity(seq.len() * count);
+    for _ in 0..count {
+        out.extend_from_slice(seq);
+    }
+    out
 }
 
 fn xterm_modifier_code(shift: bool, alt: bool, ctrl: bool) -> Option<u8> {
@@ -186,6 +263,16 @@ mod tests {
     fn bracketed_paste_wraps_and_sanitizes() {
         let bytes = encode_paste("echo hi\n\x1b[201~evil", TermMode::BRACKETED_PASTE);
         assert_eq!(bytes, b"\x1b[200~echo hi\revil\x1b[201~");
+
+        // Nested bypass attempt and 8-bit C1 CSI marker must be completely neutralized.
+        let nested = encode_paste(
+            "x\x1b[20\x1b[201~1~; echo BENIGN\n\u{009b}201~ok",
+            TermMode::BRACKETED_PASTE,
+        );
+        let body = &nested[6..nested.len() - 6];
+        assert!(!body.windows(6).any(|w| w == b"\x1b[201~"));
+        assert!(!body.contains(&0x1b));
+        assert!(!String::from_utf8_lossy(body).contains('\u{009b}'));
     }
 
     #[test]

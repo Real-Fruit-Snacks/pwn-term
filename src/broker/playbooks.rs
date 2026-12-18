@@ -386,7 +386,22 @@ pub fn build_auto_vars(
     }
     vars.insert("<LPORT>".to_string(), default_lport.to_string());
 
-    if let Some(cred) = selected_cred.or_else(|| snapshot.creds.first()) {
+    let preferred_cred = selected_cred.or_else(|| {
+        if let Some(t) = target {
+            snapshot
+                .creds
+                .iter()
+                .find(|c| {
+                    c.works_on.iter().any(|w| w.eq_ignore_ascii_case(&t.name))
+                        || c.found_on.eq_ignore_ascii_case(&t.name)
+                })
+                .or_else(|| snapshot.creds.first())
+        } else {
+            snapshot.creds.first()
+        }
+    });
+
+    if let Some(cred) = preferred_cred {
         if !cred.username.is_empty() {
             let clean = sanitize_shell_inline(&cred.username);
             for key in ["<User>", "<Username>", "<Account>"] {

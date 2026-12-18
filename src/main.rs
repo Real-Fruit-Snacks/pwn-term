@@ -9,7 +9,7 @@ use pwn_term::broker::playbooks::{build_auto_vars, fill_placeholders};
 use pwn_term::broker::read_snapshot;
 use pwn_term::cli::{Cli, Command, Console, VERSION_STR};
 use pwn_term::config::Config;
-use pwn_term::record::casttext::write_text_copy;
+use pwn_term::record::casttext::{infer_cast_metadata, write_text_copy};
 use pwn_term::terminal::backend::resolve_backend;
 use pwn_term::ui::{self, LaunchOptions};
 
@@ -53,12 +53,17 @@ fn main() -> ExitCode {
         &cli.execute,
     );
 
+    let allow_wsl_bridge = backend.is_wsl()
+        || (cfg!(target_os = "windows")
+            && cli.backend.is_none()
+            && cli.ssh_host.is_none()
+            && cli.command.is_some());
     let broker_paths = BrokerPaths::resolve(
         &config,
         cli.broker_opt.as_deref(),
         cli.broker_home.as_deref(),
         cli.wsl_distro.as_deref(),
-        backend.is_wsl() || cfg!(target_os = "windows"),
+        allow_wsl_bridge,
     );
 
     // Handle headless CLI subcommands
@@ -111,11 +116,19 @@ fn run_subcommand(
                 return ExitCode::SUCCESS;
             }
             if let Some(b) = &snap.active_box {
+                let meta: Vec<&str> = [b.platform.as_str(), b.os.as_str()]
+                    .into_iter()
+                    .filter(|s| !s.is_empty())
+                    .collect();
+                let meta_suffix = if meta.is_empty() {
+                    String::new()
+                } else {
+                    format!(" ({})", meta.join(", "))
+                };
                 console.ok(&format!(
-                    "box {} ({}, {}) — {} target(s), {} cred(s), {} tool(s)",
+                    "box {}{} — {} target(s), {} cred(s), {} tool(s)",
                     b.name,
-                    b.platform,
-                    b.os,
+                    meta_suffix,
                     snap.targets.len(),
                     snap.creds.len(),
                     snap.active_tool_count
@@ -267,15 +280,36 @@ fn run_subcommand(
             box_name,
             box_id,
             target,
-        } => match write_text_copy(&cast, &box_name, &box_id, &target) {
-            Ok(out) => {
-                console.ok(&format!("rendered {}", out.display()));
-                ExitCode::SUCCESS
+            force,
+        } => {
+            let txt_target = cast.with_extension("txt");
+            if txt_target.exists() && !force {
+                console.fail(&format!(
+                    "{} already exists — pass --force to overwrite",
+                    txt_target.display()
+                ));
+                return ExitCode::from(1);
             }
-            Err(err) => {
-                console.fail(&format!("{err}"));
-                ExitCode::from(1)
+            let inferred = infer_cast_metadata(&cast);
+            let final_box = box_name
+                .or_else(|| inferred.as_ref().map(|(b, _, _)| b.clone()))
+                .unwrap_or_else(|| "box".to_string());
+            let final_target = target
+                .or_else(|| inferred.as_ref().map(|(_, t, _)| t.clone()))
+                .unwrap_or_else(|| "target".to_string());
+            let final_id = box_id
+                .or_else(|| inferred.as_ref().map(|(_, _, id)| id.clone()))
+                .unwrap_or_default();
+            match write_text_copy(&cast, &final_box, &final_id, &final_target) {
+                Ok(out) => {
+                    console.ok(&format!("rendered {}", out.display()));
+                    ExitCode::SUCCESS
+                }
+                Err(err) => {
+                    console.fail(&format!("{err}"));
+                    ExitCode::from(1)
+                }
             }
-        },
+        }
     }
 }

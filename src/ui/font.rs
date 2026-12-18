@@ -1,7 +1,7 @@
 //! Embedded RFS typography (`Azeret Mono` + `Albert Sans`, Regular & Bold) with
 //! pre-rasterized alpha glyph cache and lazy system font fallback via `fontdb`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -49,7 +49,10 @@ pub struct FontAtlas {
     ui_regular: Font,
     ui_bold: Font,
     fallback_db: Option<fontdb::Database>,
+    fallback_candidates: Vec<fontdb::ID>,
+    tried_fallback_ids: HashSet<fontdb::ID>,
     fallback_fonts: Vec<Font>,
+    missing_chars: HashSet<char>,
     cache: HashMap<GlyphKey, RasterGlyph>,
 }
 
@@ -78,7 +81,10 @@ impl FontAtlas {
             ui_regular,
             ui_bold,
             fallback_db: None,
+            fallback_candidates: Vec::new(),
+            tried_fallback_ids: HashSet::new(),
             fallback_fonts: Vec::new(),
+            missing_chars: HashSet::new(),
             cache: HashMap::with_capacity(1024),
         }
     }
@@ -167,6 +173,9 @@ impl FontAtlas {
     }
 
     fn find_fallback(&mut self, ch: char) -> Option<&Font> {
+        if self.missing_chars.contains(&ch) {
+            return None;
+        }
         if let Some(idx) = self
             .fallback_fonts
             .iter()
@@ -175,19 +184,17 @@ impl FontAtlas {
             return self.fallback_fonts.get(idx);
         }
 
-        // Lazy-load system fonts only on the first missing non-ASCII glyph.
+        // Lazy-load system font index once on the first missing non-ASCII glyph.
         if self.fallback_db.is_none() {
             let mut db = fontdb::Database::new();
             db.load_system_fonts();
-            self.fallback_db = Some(db);
-        }
-
-        // Prefer common mono/symbol system fonts first to keep fallback loads minimal.
-        let candidates: Vec<fontdb::ID> = {
-            let db = self.fallback_db.as_ref()?;
-            let mut preferred = Vec::new();
-            let mut others = Vec::new();
+            let mut mono_pref = Vec::new();
+            let mut symbol_and_cjk = Vec::new();
+            let mut other_mono = Vec::new();
             for face in db.faces() {
+                if face.weight != fontdb::Weight::NORMAL || face.style != fontdb::Style::Normal {
+                    continue;
+                }
                 let family = face
                     .families
                     .first()
@@ -198,19 +205,41 @@ impl FontAtlas {
                     || family.contains("jetbrains")
                     || family.contains("noto sans mono")
                     || family.contains("liberation mono")
-                    || family.contains("segoe ui symbol")
                     || family.contains("consolas")
                 {
-                    preferred.push(face.id);
-                } else if others.len() < 24 && face.monospaced {
-                    others.push(face.id);
+                    if mono_pref.len() < 8 {
+                        mono_pref.push(face.id);
+                    }
+                } else if family.contains("segoe ui symbol")
+                    || family.contains("noto sans symbols")
+                    || family.contains("microsoft yahei")
+                    || family.contains("yu gothic")
+                    || family.contains("malgun gothic")
+                    || family.contains("meiryo")
+                    || family.contains("noto sans cjk")
+                    || family.contains("dejavu sans")
+                    || family.contains("segoe ui")
+                {
+                    if symbol_and_cjk.len() < 12 {
+                        symbol_and_cjk.push(face.id);
+                    }
+                } else if other_mono.len() < 8 && face.monospaced {
+                    other_mono.push(face.id);
                 }
             }
-            preferred.extend(others);
-            preferred
-        };
+            mono_pref.extend(symbol_and_cjk);
+            mono_pref.extend(other_mono);
+            self.fallback_candidates = mono_pref;
+            self.fallback_db = Some(db);
+        }
 
-        for id in candidates {
+        // Load each candidate face at most once per process and retain it so we never re-parse
+        // TTF bytes repeatedly on future glyphs.
+        let mut found_idx: Option<usize> = None;
+        for id in self.fallback_candidates.clone() {
+            if !self.tried_fallback_ids.insert(id) {
+                continue;
+            }
             let loaded = {
                 let db = self.fallback_db.as_ref()?;
                 let mut font_opt = None;
@@ -221,17 +250,27 @@ impl FontAtlas {
                         ..FontSettings::default()
                     };
                     if let Ok(f) = Font::from_bytes(data, settings) {
-                        if f.lookup_glyph_index(ch) != 0 {
-                            font_opt = Some(f);
-                        }
+                        font_opt = Some(f);
                     }
                 });
                 font_opt
             };
             if let Some(font) = loaded {
+                let has_glyph = font.lookup_glyph_index(ch) != 0;
                 self.fallback_fonts.push(font);
-                return self.fallback_fonts.last();
+                if has_glyph {
+                    found_idx = Some(self.fallback_fonts.len() - 1);
+                    break;
+                }
             }
+        }
+
+        if let Some(idx) = found_idx {
+            return self.fallback_fonts.get(idx);
+        }
+
+        if self.missing_chars.len() < 4096 {
+            self.missing_chars.insert(ch);
         }
         None
     }

@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 
 use crate::broker::model::{shell_single_quote, BrokerSnapshot, TargetInfo};
 use crate::broker::playbooks::{build_auto_vars, fill_placeholders};
+use crate::broker::serve::windows_upload_line;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PaletteCategory {
@@ -152,6 +153,7 @@ pub struct CommandPalette {
     pub query: String,
     pub selected: usize,
     pub scroll: usize,
+    pub visible_rows: usize,
     pub reveal_secrets: bool,
     pub active_playbook: Option<String>,
     pub placeholder_prompt: Option<PlaceholderPrompt>,
@@ -194,7 +196,7 @@ impl CommandPalette {
         let len = self.items.len() as isize;
         let next = (self.selected as isize + delta).rem_euclid(len) as usize;
         self.selected = next;
-        let visible = 10usize;
+        let visible = self.visible_rows.max(1);
         if self.selected < self.scroll {
             self.scroll = self.selected;
         } else if self.selected >= self.scroll + visible {
@@ -487,21 +489,32 @@ impl CommandPalette {
                     }
                 }
                 let upload_cmd = format!("curl -T <file> {}", srv.upload_url_template);
+                let ps_upload_cmd = windows_upload_line(&srv.upload_url_template);
                 let upload_url_shown = if self.reveal_secrets || srv.secret.is_empty() {
                     srv.upload_url_template.clone()
                 } else {
                     srv.upload_url_template.replace(&srv.secret, "••••••••")
                 };
                 let upload_preview = format!("curl -T <file> {upload_url_shown}");
-                if let Some(score) = fuzzy_score("serve upload loot curl put", &needle_lower) {
+                let ps_upload_preview = windows_upload_line(&upload_url_shown);
+                if let Some(score) = fuzzy_score("serve upload loot curl put powershell", &needle_lower) {
                     all.push(PaletteItem {
                         badge: "[put]".into(),
                         badge_kind: BadgeKind::Serve,
-                        title: "Insert loot upload command (HTTP PUT -> loot/)".into(),
-                        subtitle: upload_url_shown,
+                        title: "Insert loot upload command (curl HTTP PUT -> loot/)".into(),
+                        subtitle: upload_url_shown.clone(),
                         preview: upload_preview,
                         action: PaletteAction::InsertText(upload_cmd),
-                        score: score + 9,
+                        score: score + if prefer_windows { 8 } else { 10 },
+                    });
+                    all.push(PaletteItem {
+                        badge: "[put]".into(),
+                        badge_kind: BadgeKind::Serve,
+                        title: "Insert loot upload command (PowerShell HTTP PUT -> loot/)".into(),
+                        subtitle: upload_url_shown,
+                        preview: ps_upload_preview,
+                        action: PaletteAction::InsertText(ps_upload_cmd),
+                        score: score + if prefer_windows { 10 } else { 8 },
                     });
                 }
             }
@@ -555,12 +568,13 @@ impl CommandPalette {
     }
 
     fn clamp_selection(&mut self) {
+        let visible = self.visible_rows.max(1);
         if self.items.is_empty() {
             self.selected = 0;
             self.scroll = 0;
         } else if self.selected >= self.items.len() {
             self.selected = self.items.len() - 1;
-            self.scroll = self.selected.saturating_sub(9);
+            self.scroll = self.selected.saturating_sub(visible - 1);
         }
     }
 }

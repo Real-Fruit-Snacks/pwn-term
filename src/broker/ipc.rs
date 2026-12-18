@@ -50,9 +50,6 @@ pub enum IpcRequest {
         client_id: String,
         pane_id: u64,
     },
-    RunBrokerCommand {
-        line: String,
-    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -85,10 +82,10 @@ impl IpcEndpoint {
             return None;
         }
         if let Some(addr) = trimmed.strip_prefix("tcp://") {
-            return Some(Self::Tcp(addr.to_string()));
+            return is_loopback_tcp(addr).then(|| Self::Tcp(addr.to_string()));
         }
         if trimmed.contains(':') && !trimmed.starts_with('/') {
-            return Some(Self::Tcp(trimmed.to_string()));
+            return is_loopback_tcp(trimmed).then(|| Self::Tcp(trimmed.to_string()));
         }
         #[cfg(unix)]
         {
@@ -107,7 +104,10 @@ impl IpcEndpoint {
 
         match self {
             Self::Tcp(addr) => {
-                let sock_addr = addr.to_socket_addrs().ok()?.next()?;
+                if !is_loopback_tcp(addr) {
+                    return None;
+                }
+                let sock_addr = addr.to_socket_addrs().ok()?.find(|a| a.ip().is_loopback())?;
                 let mut stream = TcpStream::connect_timeout(&sock_addr, CONNECT_TIMEOUT).ok()?;
                 let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
                 let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
@@ -139,6 +139,18 @@ impl IpcEndpoint {
             Some(IpcResponse::Pong { .. })
         )
     }
+}
+
+fn is_loopback_tcp(addr: &str) -> bool {
+    let lower = addr.trim().to_ascii_lowercase();
+    if let Some((host, port)) = lower.rsplit_once(':') {
+        if port.parse::<u16>().is_err() {
+            return false;
+        }
+        let h = host.trim_matches(['[', ']']);
+        return h == "127.0.0.1" || h == "::1" || h == "localhost";
+    }
+    false
 }
 
 fn read_bounded_response<R: Read>(stream: R) -> Option<IpcResponse> {

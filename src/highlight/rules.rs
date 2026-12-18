@@ -378,7 +378,7 @@ pub fn compile_rules(cfg: &HighlightConfig, snapshot: Option<&BrokerSnapshot>) -
             "pentest-win",
             RuleKind::Win,
             80,
-            r"(?:Pwn3d!|\[\+\]|\[ok\]|\b(?:VULNERABLE|NT AUTHORITY\\SYSTEM|SeImpersonatePrivilege|SeDebugPrivilege|SeBackupPrivilege|SeRestorePrivilege|SeAssignPrimaryTokenPrivilege|SeTakeOwnershipPrivilege|ESC(?:1[0-5]|[1-9])|uid=0\(root\)|NOPASSWD|READ,WRITE|WRITABLE)\b)",
+            r"(?:Pwn3d!|\[\+\]|\[ok\]|\buid=0\(root\)|\b(?:VULNERABLE|NT AUTHORITY\\SYSTEM|SeImpersonatePrivilege|SeDebugPrivilege|SeBackupPrivilege|SeRestorePrivilege|SeAssignPrimaryTokenPrivilege|SeTakeOwnershipPrivilege|ESC(?:1[0-5]|[1-9])|NOPASSWD|READ,WRITE|WRITABLE)\b)",
             BoundaryCheck::None,
         );
         push_rule(
@@ -399,13 +399,14 @@ pub fn compile_rules(cfg: &HighlightConfig, snapshot: Option<&BrokerSnapshot>) -
         );
     }
 
-    // 6. URLs & protocol endpoints (including bracketed IPv6 like `http://[2001:db8::1]:8080/`).
+    // 6. URLs & protocol endpoints (higher priority than BoxTarget/VpnIp so target-IP URLs
+    // like `http://10.10.10.161:5985/wsman` stay intact and Ctrl+Click-copyable as full URLs).
     if cfg.highlight_ports_and_urls {
         push_rule(
             &mut rules,
             "url",
             RuleKind::Url,
-            66,
+            101,
             r#"\b(?:https?|smb|ldaps?|rdp|winrm|ftp|ssh)://[^\s'"<>]+"#,
             BoundaryCheck::UrlTrim,
         );

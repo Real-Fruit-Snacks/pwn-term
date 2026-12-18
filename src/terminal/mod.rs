@@ -7,6 +7,7 @@ pub mod layout;
 
 use std::io::{Read, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -73,7 +74,9 @@ pub fn sanitize_title(raw: &str) -> String {
 pub struct PaneEventProxy {
     pane_id: u64,
     title: Arc<Mutex<String>>,
-    pty_tx: Arc<Mutex<Option<Box<dyn Write + Send>>>>,
+    /// Bounded non-blocking channel for terminal query replies (`DSR`/`DA`) so the PTY reader
+    /// never performs a blocking write while holding `Term`'s lock.
+    reply_tx: Option<SyncSender<Vec<u8>>>,
     wake: WakeCallback,
     clipboard_cb: Arc<dyn Fn(u64, String) + Send + Sync>,
 }
@@ -90,9 +93,10 @@ impl EventListener for PaneEventProxy {
                 (self.wake)();
             }
             TermEvent::PtyWrite(text) => {
-                if let Some(writer) = self.pty_tx.lock().unwrap().as_mut() {
-                    let _ = writer.write_all(text.as_bytes());
-                    let _ = writer.flush();
+                if let Some(tx) = &self.reply_tx {
+                    // Best-effort non-blocking send: drops excess replies under a DSR flood
+                    // rather than deadlocking the PTY reader thread.
+                    let _ = tx.try_send(text.into_bytes());
                 }
             }
             TermEvent::ClipboardStore(_, text) => {
@@ -175,10 +179,26 @@ impl Pane {
         let child_killer: Arc<Mutex<Option<Box<dyn ChildKiller + Send + Sync>>>> =
             Arc::new(Mutex::new(Some(killer)));
 
+        let (reply_tx, reply_rx) = mpsc::sync_channel::<Vec<u8>>(64);
+        let r_writer = Arc::clone(&pty_writer);
+        let _ = thread::Builder::new()
+            .name(format!("pty-reply-{id}"))
+            .spawn(move || {
+                while let Ok(bytes) = reply_rx.recv() {
+                    let mut guard = r_writer.lock().unwrap();
+                    let Some(writer) = guard.as_mut() else {
+                        break;
+                    };
+                    if writer.write_all(&bytes).is_err() || writer.flush().is_err() {
+                        break;
+                    }
+                }
+            });
+
         let proxy = PaneEventProxy {
             pane_id: id,
             title: Arc::clone(&title),
-            pty_tx: Arc::clone(&pty_writer),
+            reply_tx: Some(reply_tx),
             wake: Arc::clone(&wake),
             clipboard_cb,
         };
@@ -307,7 +327,7 @@ impl Pane {
         let proxy = PaneEventProxy {
             pane_id: id,
             title: Arc::clone(&title),
-            pty_tx: Arc::clone(&pty_writer),
+            reply_tx: None,
             wake: Arc::new(|| {}),
             clipboard_cb: Arc::new(|_, _| {}),
         };

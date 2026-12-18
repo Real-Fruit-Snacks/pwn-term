@@ -145,6 +145,14 @@ class BrokerIpcServer:
                         req = json.loads(line)
                         if not isinstance(req, dict):
                             raise ValueError("request must be a JSON object")
+                    except Exception as exc:
+                        # Close immediately on any malformed/non-JSON line (e.g. HTTP headers)
+                        # to prevent cross-protocol request smuggling over loopback TCP.
+                        resp = {"event": "error", "message": f"invalid framing: {exc}"}
+                        wfile.write(json.dumps(resp) + "\n")
+                        wfile.flush()
+                        break
+                    try:
                         resp = self._dispatch(req)
                     except Exception as exc:
                         resp = {"event": "error", "message": str(exc)}
@@ -179,4 +187,6 @@ class BrokerIpcServer:
             with self._lock:
                 self._recordings.pop((client_id, pane_id), None)
             return {"event": "ok", "message": f"unregistered {client_id}:{pane_id}"}
+        if op not in {"get_status", "switch_target"}:
+            return {"event": "error", "message": f"unsupported op: {op!r}"}
         return self._on_request(req)

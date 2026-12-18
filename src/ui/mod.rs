@@ -26,6 +26,7 @@ use crate::broker::paths::BrokerPaths;
 use crate::broker::playbooks::fill_placeholders;
 use crate::broker::BrokerWatcher;
 use crate::config::{Config, Osc52Policy};
+use crate::highlight::rules::RuleKind;
 use crate::highlight::SemanticHighlighter;
 use crate::record::{short_display_path, TranscriptJob};
 use crate::terminal::backend::SessionBackend;
@@ -36,8 +37,8 @@ use crate::theme::{Palette, ThemeKind};
 use crate::ui::font::{CellMetrics, FontAtlas};
 use crate::ui::palette::{CommandPalette, PaletteAction, PaletteCategory, PlaceholderPrompt};
 use crate::ui::renderer::{
-    render_frame, FrameHitMap, SearchState, Toast, ToastKind, HORIZON_RULE_H, PANE_HEADER_H,
-    STATUS_HUD_H, TAB_BAR_H,
+    render_frame, scaled_u32, FrameHitMap, SearchState, Toast, ToastKind, HORIZON_RULE_H,
+    PANE_HEADER_H, STATUS_HUD_H, TAB_BAR_H,
 };
 
 #[derive(Debug, Clone)]
@@ -98,6 +99,7 @@ struct PwnTermApp {
     mouse_pos: (f64, f64),
     dragging_pane: Option<u64>,
     last_click: Option<(Instant, u32, u32, u8)>,
+    last_hud_tick: Instant,
     clipboard: Option<arboard::Clipboard>,
     pending_transcripts: Vec<std::thread::JoinHandle<()>>,
 }
@@ -111,6 +113,7 @@ impl PwnTermApp {
             opts.config.broker.poll_ms,
             opts.config.broker.ipc_endpoint.as_deref(),
             allow_wsl_exec,
+            opts.config.backend.wsl_user.clone(),
             Some(Box::new(move || {
                 let _ = wake_proxy.send_event(AppEvent::Wake);
             })),
@@ -149,6 +152,7 @@ impl PwnTermApp {
             mouse_pos: (0.0, 0.0),
             dragging_pane: None,
             last_click: None,
+            last_hud_tick: Instant::now(),
             clipboard: arboard::Clipboard::new().ok(),
             pending_transcripts: Vec::new(),
         }
@@ -292,19 +296,22 @@ impl PwnTermApp {
                 (sz.width, sz.height)
             })
             .unwrap_or((self.config.window.width, self.config.window.height));
-        let top = TAB_BAR_H + HORIZON_RULE_H;
+        let top = scaled_u32(TAB_BAR_H, self.scale_factor)
+            + scaled_u32(HORIZON_RULE_H, self.scale_factor).max(2);
+        let hud = scaled_u32(STATUS_HUD_H, self.scale_factor);
         Rect {
             x: 0,
             y: top,
             w,
-            h: h.saturating_sub(top + STATUS_HUD_H),
+            h: h.saturating_sub(top + hud),
         }
     }
 
     fn sync_pane_sizes(&mut self) {
         let ws = self.workspace_rect();
         let metrics = self.metrics();
-        let pad = self.config.window.padding_px;
+        let pad = scaled_u32(self.config.window.padding_px, self.scale_factor);
+        let pane_hdr = scaled_u32(PANE_HEADER_H, self.scale_factor);
 
         let Some(tab) = self.tabs.get(self.active_tab) else {
             return;
@@ -317,7 +324,7 @@ impl PwnTermApp {
             if let Some(pane) = self.panes.get_mut(&pid) {
                 let has_hdr =
                     multi || pane.target_tag.is_some() || pane.recorder.is_recording() || zoomed;
-                let hdr_h = if has_hdr { PANE_HEADER_H } else { 0 };
+                let hdr_h = if has_hdr { pane_hdr } else { 0 };
                 let inner_w = rect.w.saturating_sub(pad * 2);
                 let inner_h = rect.h.saturating_sub(hdr_h + pad * 2);
                 let cols = (inner_w / metrics.cell_w.max(1)).max(10) as u16;
@@ -341,16 +348,14 @@ impl PwnTermApp {
         }
     }
 
-    fn split_active(&mut self, dir: SplitDir, backend_override: Option<SessionBackend>) {
-        let Some(cur_id) = self.focused_pane_id() else {
-            return;
-        };
-        let (backend, tag) = match self.panes.get(&cur_id) {
-            Some(p) => (
+    fn split_active(&mut self, dir: SplitDir, backend_override: Option<SessionBackend>) -> Option<u64> {
+        let cur_id = self.focused_pane_id()?;
+        let (backend, tag) = {
+            let p = self.panes.get(&cur_id)?;
+            (
                 backend_override.unwrap_or_else(|| p.backend.clone()),
                 p.target_tag.clone(),
-            ),
-            None => return,
+            )
         };
         let (cols, rows) = self.estimate_full_grid();
         match self.spawn_pane(backend, tag, (cols / 2).max(20), (rows / 2).max(8)) {
@@ -362,8 +367,12 @@ impl PwnTermApp {
                 }
                 self.sync_pane_sizes();
                 self.request_redraw();
+                Some(new_id)
             }
-            Err(err) => self.show_toast(ToastKind::Fail, err),
+            Err(err) => {
+                self.show_toast(ToastKind::Fail, err);
+                None
+            }
         }
     }
 
@@ -493,7 +502,7 @@ impl PwnTermApp {
             }
         } else {
             let snap = self.broker.snapshot();
-            let paths = self.broker.paths().clone();
+            let paths = self.broker.paths();
             let cfg = self.config.record.clone();
             let ipc = self.broker.ipc().cloned();
             let res = self
@@ -674,11 +683,12 @@ impl PwnTermApp {
                 let cmd = if let Some(b) = &snap.active_box {
                     format!("pwn-broker resume {}", shell_single_quote(&b.name))
                 } else {
-                    "pwn-broker list".to_string()
+                    "pwn-broker status".to_string()
                 };
-                self.split_active(SplitDir::Horizontal, None);
-                if let Some(pane) = self.active_pane() {
-                    pane.paste_text(&cmd);
+                if let Some(new_id) = self.split_active(SplitDir::Horizontal, None) {
+                    if let Some(pane) = self.panes.get(&new_id) {
+                        pane.paste_text(&cmd);
+                    }
                 }
             }
             PaletteAction::OpenNotesPane => {
@@ -695,9 +705,10 @@ impl PwnTermApp {
                     shell_single_quote(&vimrc_posix),
                     shell_single_quote(&note_posix)
                 );
-                self.split_active(SplitDir::Horizontal, None);
-                if let Some(pane) = self.active_pane() {
-                    pane.paste_text(&cmd);
+                if let Some(new_id) = self.split_active(SplitDir::Horizontal, None) {
+                    if let Some(pane) = self.panes.get(&new_id) {
+                        pane.paste_text(&cmd);
+                    }
                 }
             }
             PaletteAction::RefreshBroker => {
@@ -833,7 +844,10 @@ impl PwnTermApp {
                             if let Some(txt) = self.active_pane().and_then(|p| p.selected_text()) {
                                 if !txt.is_empty() {
                                     self.set_clipboard(&txt);
-                                    self.show_toast(ToastKind::Ok, format!("copied {} chars", txt.len()));
+                                    self.show_toast(
+                                        ToastKind::Ok,
+                                        format!("copied {} chars", txt.chars().count()),
+                                    );
                                 }
                             }
                             return;
@@ -846,11 +860,19 @@ impl PwnTermApp {
                             }
                             return;
                         }
+                        "+" | "=" => {
+                            self.font_size = (self.font_size + 1.0).min(32.0);
+                            self.sync_pane_sizes();
+                            self.request_redraw();
+                            return;
+                        }
                         _ => {}
                     }
                 } else {
                     match ch.as_str() {
-                        "k" => {
+                        "k" if self.config.window.ctrl_k_opens_palette
+                            && !self.active_pane().is_some_and(Pane::is_alt_screen) =>
+                        {
                             self.open_palette(PaletteCategory::All);
                             return;
                         }
@@ -1059,7 +1081,11 @@ impl PwnTermApp {
                 self.rebuild_palette();
             }
             _ => {
-                if !self.modifiers.control_key() && !self.modifiers.alt_key() {
+                // Allow normal typing AND Windows AltGr (Ctrl+Alt producing printable chars).
+                let is_altgr = self.modifiers.control_key() && self.modifiers.alt_key();
+                let allow_text = is_altgr
+                    || (!self.modifiers.control_key() && !self.modifiers.alt_key());
+                if allow_text {
                     if let Some(txt) = event.text.as_deref() {
                         let mut changed = false;
                         for ch in txt.chars().filter(|c| !c.is_control()) {
@@ -1077,6 +1103,8 @@ impl PwnTermApp {
     }
 
     fn handle_search_key(&mut self, event: &KeyEvent) -> bool {
+        let ctrl = self.modifiers.control_key();
+        let alt = self.modifiers.alt_key();
         match &event.logical_key {
             Key::Named(NamedKey::Escape) => {
                 self.search.open = false;
@@ -1099,17 +1127,27 @@ impl PwnTermApp {
                 self.request_redraw();
                 true
             }
+            Key::Character(c) if ctrl && !alt && c.eq_ignore_ascii_case("v") => {
+                if let Some(txt) = self.get_clipboard() {
+                    for ch in txt.chars().filter(|ch| !ch.is_control()) {
+                        self.search.query.push(ch);
+                    }
+                    self.request_redraw();
+                }
+                true
+            }
             _ => {
-                if !self.modifiers.control_key() && !self.modifiers.alt_key() {
+                let is_altgr = ctrl && alt;
+                if is_altgr || (!ctrl && !alt) {
                     if let Some(txt) = event.text.as_deref() {
                         for ch in txt.chars().filter(|c| !c.is_control()) {
                             self.search.query.push(ch);
                         }
                         self.request_redraw();
-                        return true;
                     }
                 }
-                false
+                // Swallow all keys while the search bar has focus so arrows/Tab/shortcuts never leak to the PTY.
+                true
             }
         }
     }
@@ -1125,7 +1163,38 @@ impl PwnTermApp {
                         if let Some(txt) = self.panes.get(&pid).and_then(|p| p.selected_text()) {
                             if !txt.is_empty() {
                                 self.set_clipboard(&txt);
-                                self.show_toast(ToastKind::Ok, format!("copied {} chars", txt.len()));
+                                self.show_toast(
+                                    ToastKind::Ok,
+                                    format!("copied {} chars", txt.chars().count()),
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+            // Forward mouse release to terminal apps using SGR mouse reporting when not selecting.
+            if !self.command_palette.open && !self.search.open && !self.modifiers.shift_key() {
+                if let Some(info) = self
+                    .hit_map
+                    .panes
+                    .iter()
+                    .find(|p| p.grid_rect.contains(px, py))
+                {
+                    let metrics = self.metrics();
+                    let col = ((px - info.grid_rect.x) / metrics.cell_w.max(1)) as usize;
+                    let row = ((py - info.grid_rect.y) / metrics.cell_h.max(1)) as usize;
+                    if let Some(pane) = self.panes.get(&info.pane_id) {
+                        let btn = match button {
+                            MouseButton::Left => Some(0),
+                            MouseButton::Middle => Some(1),
+                            MouseButton::Right => Some(2),
+                            _ => None,
+                        };
+                        if let Some(code) = btn {
+                            if let Some(seq) =
+                                input::encode_mouse_event(pane.mode(), code, col, row, false)
+                            {
+                                pane.write_bytes(&seq);
                             }
                         }
                     }
@@ -1135,9 +1204,33 @@ impl PwnTermApp {
         }
 
         if button == MouseButton::Right {
-            if let Some(txt) = self.get_clipboard() {
-                if let Some(pane) = self.active_pane() {
-                    pane.paste_text(&txt);
+            // Only paste on right-click when clicking inside an active pane grid with no modal/search open.
+            if self.command_palette.open || self.search.open {
+                return;
+            }
+            let target_pane = self
+                .hit_map
+                .panes
+                .iter()
+                .find(|p| p.grid_rect.contains(px, py))
+                .cloned();
+            if let Some(info) = target_pane {
+                let metrics = self.metrics();
+                let col = ((px - info.grid_rect.x) / metrics.cell_w.max(1)) as usize;
+                let row = ((py - info.grid_rect.y) / metrics.cell_h.max(1)) as usize;
+                if let Some(pane) = self.panes.get(&info.pane_id) {
+                    if !self.modifiers.shift_key() {
+                        if let Some(seq) = input::encode_mouse_event(pane.mode(), 2, col, row, true)
+                        {
+                            pane.write_bytes(&seq);
+                            return;
+                        }
+                    }
+                }
+                if let Some(txt) = self.get_clipboard() {
+                    if let Some(pane) = self.panes.get(&info.pane_id) {
+                        pane.paste_text(&txt);
+                    }
                 }
             }
             return;
@@ -1223,10 +1316,30 @@ impl PwnTermApp {
                 // Ctrl+Click on any highlighted IP, MAC, URL, hash, or hostname -> instant copy!
                 if self.modifiers.control_key() {
                     if let Some(spans) = info.row_highlights.get(row) {
-                        if let Some(token) = SemanticHighlighter::copyable_token_at(spans, col) {
-                            let owned = token.to_string();
+                        if let Some(span) = SemanticHighlighter::copyable_span_at(spans, col) {
+                            let owned = span.matched_text.clone();
+                            let kind = span.kind;
                             self.set_clipboard(&owned);
-                            self.show_toast(ToastKind::Ok, format!("copied {owned}"));
+                            if kind == RuleKind::SecretHash {
+                                self.show_toast(
+                                    ToastKind::Ok,
+                                    format!("copied secret hash ({} chars)", owned.chars().count()),
+                                );
+                            } else {
+                                self.show_toast(ToastKind::Ok, format!("copied {owned}"));
+                            }
+                            return;
+                        }
+                    }
+                }
+
+                // Forward left-click to terminal apps with mouse reporting enabled (Shift bypasses for selection).
+                if !self.modifiers.shift_key() {
+                    if let Some(pane) = self.panes.get(&info.pane_id) {
+                        if let Some(seq) = input::encode_mouse_event(pane.mode(), 0, col, row, true)
+                        {
+                            pane.write_bytes(&seq);
+                            self.request_redraw();
                             return;
                         }
                     }
@@ -1332,8 +1445,13 @@ impl PwnTermApp {
             self.toast.as_ref(),
             self.window_focused,
             self.config.window.padding_px,
+            self.scale_factor,
         );
         let _ = buffer.present();
+        if hit.palette_visible_rows > 0 {
+            self.command_palette.visible_rows = hit.palette_visible_rows;
+        }
+        self.search.match_count = hit.search_matches;
         self.hit_map = hit;
     }
 }
@@ -1360,8 +1478,22 @@ impl ApplicationHandler<AppEvent> for PwnTermApp {
         };
         self.scale_factor = window.scale_factor();
 
-        let soft_ctx = SoftContext::new(Arc::clone(&window)).expect("softbuffer context");
-        let surface = Surface::new(&soft_ctx, Arc::clone(&window)).expect("softbuffer surface");
+        let soft_ctx = match SoftContext::new(Arc::clone(&window)) {
+            Ok(c) => c,
+            Err(err) => {
+                eprintln!("[x] could not initialize softbuffer context: {err}");
+                event_loop.exit();
+                return;
+            }
+        };
+        let surface = match Surface::new(&soft_ctx, Arc::clone(&window)) {
+            Ok(s) => s,
+            Err(err) => {
+                eprintln!("[x] could not create softbuffer surface: {err}");
+                event_loop.exit();
+                return;
+            }
+        };
 
         self.window = Some(window);
         self._soft_ctx = Some(soft_ctx);
@@ -1404,15 +1536,36 @@ impl ApplicationHandler<AppEvent> for PwnTermApp {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
-        // Tick once per second while a recording timer or toast is active so HUD stays live.
-        let any_recording = self.panes.values().any(|p| p.recorder.is_recording());
-        if any_recording || self.toast.is_some() {
-            event_loop.set_control_flow(ControlFlow::WaitUntil(
-                Instant::now() + Duration::from_secs(1),
-            ));
-            if any_recording {
+        let now = Instant::now();
+        let mut next_wake: Option<Instant> = None;
+
+        // Expire toasts promptly without requiring an unrelated event.
+        if let Some(toast) = &self.toast {
+            let expire_at = toast.created + Duration::from_secs(4);
+            if now >= expire_at {
+                self.toast = None;
                 self.request_redraw();
+            } else {
+                next_wake = Some(expire_at);
             }
+        }
+
+        // Tick recording HUD once per second (never busy-spin).
+        let any_recording = self.panes.values().any(|p| p.recorder.is_recording());
+        if any_recording {
+            let next_tick = self.last_hud_tick + Duration::from_secs(1);
+            if now >= next_tick {
+                self.last_hud_tick = now;
+                self.request_redraw();
+                let following = now + Duration::from_secs(1);
+                next_wake = Some(next_wake.map_or(following, |w| w.min(following)));
+            } else {
+                next_wake = Some(next_wake.map_or(next_tick, |w| w.min(next_tick)));
+            }
+        }
+
+        if let Some(deadline) = next_wake {
+            event_loop.set_control_flow(ControlFlow::WaitUntil(deadline));
         } else {
             event_loop.set_control_flow(ControlFlow::Wait);
         }
@@ -1466,7 +1619,35 @@ impl ApplicationHandler<AppEvent> for PwnTermApp {
                     if self.command_palette.open {
                         self.command_palette.move_selection(if lines > 0 { -1 } else { 1 });
                     } else if let Some(p) = self.active_pane() {
-                        p.scroll_display(lines);
+                        let mode = p.mode();
+                        let px = self.mouse_pos.0.max(0.0) as u32;
+                        let py = self.mouse_pos.1.max(0.0) as u32;
+                        let btn = if lines > 0 { 64 } else { 65 };
+                        let mut sent_mouse = false;
+                        if let Some(info) = self
+                            .hit_map
+                            .panes
+                            .iter()
+                            .find(|pi| pi.pane_id == p.id && pi.grid_rect.contains(px, py))
+                        {
+                            let metrics = self.metrics();
+                            let col = ((px - info.grid_rect.x) / metrics.cell_w.max(1)) as usize;
+                            let row = ((py - info.grid_rect.y) / metrics.cell_h.max(1)) as usize;
+                            if let Some(seq) =
+                                input::encode_mouse_event(mode, btn, col, row, true)
+                            {
+                                p.write_bytes(&seq);
+                                sent_mouse = true;
+                            }
+                        }
+                        if !sent_mouse {
+                            if p.is_alt_screen() {
+                                let seq = input::encode_alt_scroll(lines, mode);
+                                p.write_bytes(&seq);
+                            } else {
+                                p.scroll_display(lines);
+                            }
+                        }
                     }
                     self.request_redraw();
                 }

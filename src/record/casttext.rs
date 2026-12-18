@@ -119,18 +119,21 @@ impl TextScreen {
             return String::new();
         };
         if full {
-            return row.iter().collect();
+            return row.iter().copied().filter(|&c| c != '\0').collect();
         }
         let end = row
             .iter()
-            .rposition(|&c| c != ' ')
+            .rposition(|&c| c != ' ' && c != '\0')
             .map(|i| i + 1)
             .unwrap_or(0);
-        row[..end].iter().collect()
+        row[..end].iter().copied().filter(|&c| c != '\0').collect()
     }
 
     fn row_end(&self, y: usize) -> Option<usize> {
-        self.grid.get(y)?.iter().rposition(|&c| c != ' ')
+        self.grid
+            .get(y)?
+            .iter()
+            .rposition(|&c| c != ' ' && c != '\0')
     }
 
     fn row_has_text(&self, y: usize) -> bool {
@@ -364,6 +367,9 @@ impl TextScreen {
                 .iter()
                 .filter_map(|&y| y.checked_sub(drop))
                 .collect();
+        } else if new_rows < self.rows {
+            self.grid.truncate(new_rows);
+            self.times.truncate(new_rows);
         } else if new_rows > self.rows {
             for _ in self.rows..new_rows {
                 self.grid.push_back(vec![' '; new_cols]);
@@ -449,14 +455,22 @@ impl Perform for TextScreen {
         if c.is_control() {
             return;
         }
-        if self.cursor_x >= self.cols {
+        // Combining diacritics and zero-width marks must not advance the cursor or overwrite cells.
+        if is_zero_width_mark(c) {
+            return;
+        }
+        let width = if is_wide_cjk(c) { 2 } else { 1 };
+        if self.cursor_x + width > self.cols {
             self.cursor_x = 0;
             self.newline(true);
         }
         self.spent.remove(&self.cursor_y);
         self.times[self.cursor_y] = Some(self.now);
         self.grid[self.cursor_y][self.cursor_x] = c;
-        self.cursor_x += 1;
+        if width == 2 && self.cursor_x + 1 < self.cols {
+            self.grid[self.cursor_y][self.cursor_x + 1] = '\0';
+        }
+        self.cursor_x += width;
     }
 
     fn execute(&mut self, byte: u8) {
@@ -824,7 +838,9 @@ pub fn render_text_copy(
         if !interval.is_finite() || interval < 0.0 {
             continue;
         }
-        elapsed += interval;
+        // Clamp elapsed time to a safe finite ceiling (~1000 years) so crafted intervals like 1e308 never overflow.
+        const MAX_ELAPSED_SECS: f64 = 3.15e10;
+        elapsed = (elapsed + interval).min(MAX_ELAPSED_SECS);
         screen.now = elapsed;
         events_seen += 1;
 
@@ -852,7 +868,7 @@ pub fn render_text_copy(
         .unwrap_or_else(|| "recording.cast".to_string());
     let started_str = header
         .timestamp
-        .and_then(|ts| Local.timestamp_opt(ts, 0).single())
+        .and_then(|ts| Local.timestamp_opt(ts, 0).earliest())
         .map(|dt| dt.format("%Y-%m-%d %H:%M:%S").to_string())
         .unwrap_or_else(|| "unknown".to_string());
 
@@ -864,7 +880,7 @@ pub fn render_text_copy(
 
     let mut last_date: Option<NaiveDate> = header
         .timestamp
-        .and_then(|ts| Local.timestamp_opt(ts, 0).single())
+        .and_then(|ts| Local.timestamp_opt(ts, 0).earliest())
         .map(|dt| dt.date_naive());
 
     for row in taken {
@@ -952,20 +968,83 @@ fn parse_resize(data: &str) -> Option<(usize, usize)> {
     }
 }
 
+/// Parse `(box_name, target, box_id)` from the asciicast v3 header title (`"<box> <target> [box_id]"`).
+pub fn infer_cast_metadata(cast_path: &Path) -> Option<(String, String, String)> {
+    let file = File::open(cast_path).ok()?;
+    let mut reader = BufReader::new(file);
+    let mut raw_line = Vec::new();
+    read_bounded_line(&mut reader, &mut raw_line, cast_path).ok()?;
+    let first_line = String::from_utf8_lossy(&raw_line);
+    let header = parse_header(cast_path, &first_line).ok()?;
+    let parts: Vec<&str> = header.title.split_whitespace().collect();
+    if parts.len() >= 2 {
+        let box_name = parts[0].to_string();
+        let target = parts[1].to_string();
+        let box_id = parts.get(2).copied().unwrap_or("").to_string();
+        Some((box_name, target, box_id))
+    } else {
+        None
+    }
+}
+
+fn is_zero_width_mark(c: char) -> bool {
+    matches!(
+        c,
+        '\u{0300}'..='\u{036F}'
+            | '\u{1AB0}'..='\u{1AFF}'
+            | '\u{1DC0}'..='\u{1DFF}'
+            | '\u{20D0}'..='\u{20FF}'
+            | '\u{FE20}'..='\u{FE2F}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{FE00}'..='\u{FE0F}'
+    )
+}
+
+fn is_wide_cjk(c: char) -> bool {
+    matches!(
+        c as u32,
+        0x1100..=0x115F
+            | 0x2E80..=0x303E
+            | 0x3041..=0x33FF
+            | 0x3400..=0x4DBF
+            | 0x4E00..=0x9FFF
+            | 0xA000..=0xA4CF
+            | 0xAC00..=0xD7A3
+            | 0xF900..=0xFAFF
+            | 0xFE10..=0xFE19
+            | 0xFE30..=0xFE6F
+            | 0xFF01..=0xFF60
+            | 0xFFE0..=0xFFE6
+            | 0x20000..=0x2FFFD
+    )
+}
+
+fn safe_add_timestamp(base: i64, elapsed: f64) -> Option<i64> {
+    if !elapsed.is_finite() || elapsed < 0.0 || elapsed > 3.15e10 {
+        return None;
+    }
+    base.checked_add(elapsed as i64)
+}
+
 fn date_of(base_ts: Option<i64>, elapsed: f64) -> Option<NaiveDate> {
-    let ts = base_ts? + elapsed as i64;
-    let dt: DateTime<Local> = Local.timestamp_opt(ts, 0).single()?;
+    let ts = safe_add_timestamp(base_ts?, elapsed)?;
+    let dt: DateTime<Local> = Local.timestamp_opt(ts, 0).earliest()?;
     Some(dt.date_naive())
 }
 
 fn time_of(base_ts: Option<i64>, elapsed: f64) -> String {
     if let Some(base) = base_ts {
-        let ts = base + elapsed as i64;
-        if let Some(dt) = Local.timestamp_opt(ts, 0).single() {
-            return dt.format("%H:%M:%S").to_string();
+        if let Some(ts) = safe_add_timestamp(base, elapsed) {
+            if let Some(dt) = Local.timestamp_opt(ts, 0).earliest() {
+                return dt.format("%H:%M:%S").to_string();
+            }
         }
     }
-    let secs = elapsed.max(0.0) as u64;
+    let secs = if elapsed.is_finite() && elapsed >= 0.0 {
+        elapsed.min(3.15e10) as u64
+    } else {
+        0
+    };
     format!("{:02}:{:02}:{:02}", secs / 3600, (secs / 60) % 60, secs % 60)
 }
 

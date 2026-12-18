@@ -96,6 +96,8 @@ impl SessionBackend {
                 for a in extra_args {
                     cb.arg(a);
                 }
+                // `--` prevents hostnames beginning with `-` from being parsed as ssh options.
+                cb.arg("--");
                 cb.arg(host);
                 cb
             }
@@ -120,6 +122,16 @@ impl SessionBackend {
         }
         if let Some(ip) = target_ip {
             cmd.env("PWN_TARGET_IP", ip);
+        }
+        // Forward PWN_* environment variables into WSL guests via WSLENV.
+        if self.is_wsl() {
+            let mut wslenv_parts: Vec<String> = std::env::var("WSLENV")
+                .ok()
+                .filter(|s| !s.is_empty())
+                .into_iter()
+                .collect();
+            wslenv_parts.push("PWN_TERM/u:PWN_TERM_PANE/u:PWN_TARGET/u:PWN_TARGET_IP/u".into());
+            cmd.env("WSLENV", wslenv_parts.join(":"));
         }
         cmd
     }
@@ -165,7 +177,7 @@ pub fn resolve_backend(
             distro: wsl_distro
                 .map(String::from)
                 .unwrap_or_else(|| config.backend.wsl_distro.clone()),
-            cd_posix: None,
+            cd_posix: cwd.map(|p| p.to_string_lossy().replace('\\', "/")),
         },
         "ssh" => {
             if let Some(host) = &config.backend.ssh_host {
@@ -190,7 +202,7 @@ pub fn resolve_backend(
                 if has_wsl_distro(&distro) {
                     return SessionBackend::Wsl {
                         distro,
-                        cd_posix: None,
+                        cd_posix: cwd.map(|p| p.to_string_lossy().replace('\\', "/")),
                     };
                 }
             }
@@ -232,8 +244,11 @@ fn which_in_path(exe: &str) -> bool {
 /// Check if a WSL distribution (e.g. `kali-linux`) is registered on Windows without starting it.
 #[cfg(target_os = "windows")]
 pub fn has_wsl_distro(wanted: &str) -> bool {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let Ok(out) = std::process::Command::new("wsl.exe")
         .args(["-l", "-q"])
+        .creation_flags(CREATE_NO_WINDOW)
         .output()
     else {
         return false;

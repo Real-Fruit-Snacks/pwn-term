@@ -209,13 +209,18 @@ impl RecorderTap {
             None
         };
 
-        if let Some(ep) = &ipc {
-            let _ = ep.send(&IpcRequest::RegisterRecording {
+        if let Some(ep) = ipc.clone() {
+            let req = IpcRequest::RegisterRecording {
                 client_id: process_client_id().to_string(),
                 pane_id,
                 target: target_name.clone(),
                 cast_path: cast_posix,
-            });
+            };
+            let _ = std::thread::Builder::new()
+                .name("pwn-term-ipc-reg".into())
+                .spawn(move || {
+                    let _ = ep.send(&req);
+                });
         }
 
         *self.last_finished.lock().unwrap() = None;
@@ -273,11 +278,16 @@ impl RecorderTap {
                 }
             }
         }
-        if let Some(ep) = &rec.ipc {
-            let _ = ep.send(&IpcRequest::UnregisterRecording {
+        if let Some(ep) = rec.ipc {
+            let req = IpcRequest::UnregisterRecording {
                 client_id: process_client_id().to_string(),
                 pane_id: rec.pane_id,
-            });
+            };
+            let _ = std::thread::Builder::new()
+                .name("pwn-term-ipc-unreg".into())
+                .spawn(move || {
+                    let _ = ep.send(&req);
+                });
         }
 
         let cast_path = rec.writer.path().to_path_buf();
@@ -368,7 +378,11 @@ fn write_recstate_marker(
     target: &str,
     cast_posix: &str,
 ) -> Option<PathBuf> {
-    if target.contains('\n') || target.contains('\r') || cast_posix.contains('\n') {
+    if target.contains('\n')
+        || target.contains('\r')
+        || cast_posix.contains('\n')
+        || cast_posix.contains('\r')
+    {
         return None;
     }
     #[cfg(not(unix))]

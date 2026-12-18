@@ -26,7 +26,7 @@ pwn-term -e vim -u /opt/pwn-broker/vim/vimrc ~/pwn-broker/active/forest/notes.md
 pwn-term status [--json]            # Inspect live pwn-broker box, targets, VPN, scans, serve, recordings
 pwn-term playbooks [name] [--json] [--include-secrets]  # List or render playbooks (secrets masked unless --include-secrets)
 pwn-term config [--init]            # Print effective config.toml (or write starter config)
-pwn-term cast-text <file.cast>      # Render pwn-broker-compatible timed plain-text .txt copy
+pwn-term cast-text <file.cast> [--force]                # Render timed .txt copy (infers box/target from header; --force overwrites)
 ```
 
 ## Keybindings
@@ -35,7 +35,7 @@ pwn-term cast-text <file.cast>      # Render pwn-broker-compatible timed plain-t
 
 | Shortcut | Action |
 |---|---|
-| `Ctrl+K` or `Ctrl+Shift+P` | Open Quick-Insert Command Palette (all categories) |
+| `Ctrl+K` or `Ctrl+Shift+P` | Open Quick-Insert Command Palette (`Ctrl+K` passes through in alt-screen or when `ctrl_k_opens_palette = false`) |
 | `Ctrl+Shift+G` | Open Targets (`@`) — tag pane, insert IP/hostname, `cd` to target folder |
 | `Ctrl+Shift+U` | Open Credentials (`#`) — masked by default; `Tab` reveals; insert secret, NetExec flags, or Impacket spec |
 | `Ctrl+Shift+B` | Open Playbooks (`?`) — browse installed `pwn-playbooks`, auto-fill `<TargetIP>`/`<Domain>`/`<LHOST>`, prompt inline for remaining placeholders |
@@ -80,7 +80,7 @@ pwn-term cast-text <file.cast>      # Render pwn-broker-compatible timed plain-t
 When a box is open in `pwn-broker`, pressing `Ctrl+Shift+R` writes:
 
 1. An asciicast v3 file at `targets/<target>/recordings/<YYYY-MM-DD_HHMM>[-n].cast` with exact `pwn-broker` header fields (`version: 3`, `term.cols`, `term.rows`, `timestamp`, `title: "<box> <target> <box_id>"`) and microsecond delta `"o"` / `"r"` events.
-2. On Linux, a live `recstate` marker at `/opt/pwn-broker/run/recordings/<pid>` so `pwn-broker status` counts the pane and `pwn-broker finish` prevents closing the box while recording.
+2. On Linux, a live `recstate` marker at `/opt/pwn-broker/run/recordings/<pid>` so `pwn-broker status` counts the pane and `pwn-broker finish` prevents closing the box while recording. On Windows driving Kali WSL 2, Win32 PIDs do not exist in Linux `/proc`, so live lock reporting uses the optional local IPC bridge documented in [IPC.md](IPC.md).
 3. On stop (or pane exit), a sibling `<name>.txt` timed plain-text transcript matching `pwn-broker/casttext.py` (`box`, `target`, `started`, `cast` header lines, `HH:MM:SS` per-line timestamps, `---- YYYY-MM-DD ----` day dividers, and `[full-screen program until HH:MM:SS, see the cast]` notices).
 
 Both files are ingested directly by `pwn-broker search`, `pwn-broker replay`, `pwn-broker finish`, and `pwn-report build`.

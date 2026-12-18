@@ -131,12 +131,18 @@ pub enum Command {
     CastText {
         /// Path to the `.cast` recording.
         cast: PathBuf,
-        #[arg(long = "box-name", default_value = "box")]
-        box_name: String,
-        #[arg(long = "box-id", default_value = "")]
-        box_id: String,
-        #[arg(long = "target", default_value = "target")]
-        target: String,
+        /// Box name override (inferred from cast title when omitted).
+        #[arg(long = "box-name")]
+        box_name: Option<String>,
+        /// Box ID override (inferred from cast title when omitted).
+        #[arg(long = "box-id")]
+        box_id: Option<String>,
+        /// Target name override (inferred from cast title when omitted).
+        #[arg(long = "target")]
+        target: Option<String>,
+        /// Overwrite an existing sibling `.txt` transcript if present.
+        #[arg(long = "force")]
+        force: bool,
     },
 }
 

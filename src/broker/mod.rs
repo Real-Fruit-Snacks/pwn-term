@@ -24,10 +24,10 @@ use crate::broker::model::{
 };
 use crate::broker::paths::BrokerPaths;
 
-/// Background state poller sharing an immutable `BrokerSnapshot` with the UI and highlighter.
+/// Background state poller sharing an immutable `Arc<BrokerSnapshot>` with the UI and highlighter.
 pub struct BrokerWatcher {
-    paths: BrokerPaths,
-    snapshot: Arc<RwLock<BrokerSnapshot>>,
+    paths: Arc<RwLock<BrokerPaths>>,
+    snapshot: Arc<RwLock<Arc<BrokerSnapshot>>>,
     stop: Arc<AtomicBool>,
     ipc: Option<IpcEndpoint>,
     allow_wsl_exec: Arc<AtomicBool>,
@@ -39,6 +39,7 @@ impl BrokerWatcher {
         poll_ms: u64,
         ipc_override: Option<&str>,
         allow_wsl_exec: bool,
+        wsl_user: Option<String>,
         on_change: Option<Box<dyn Fn() + Send + Sync>>,
     ) -> Self {
         let ipc = ipc_override
@@ -47,11 +48,12 @@ impl BrokerWatcher {
 
         // Start with an immediate empty snapshot so GUI launch never blocks on WSL/network I/O;
         // the background thread performs the first read right away and wakes the window.
-        let snapshot = Arc::new(RwLock::new(BrokerSnapshot::default()));
+        let shared_paths = Arc::new(RwLock::new(paths));
+        let snapshot = Arc::new(RwLock::new(Arc::new(BrokerSnapshot::default())));
         let stop = Arc::new(AtomicBool::new(false));
         let allow_flag = Arc::new(AtomicBool::new(allow_wsl_exec));
 
-        let mut bg_paths = paths.clone();
+        let bg_paths = Arc::clone(&shared_paths);
         let bg_snap = Arc::clone(&snapshot);
         let bg_stop = Arc::clone(&stop);
         let bg_ipc = ipc.clone();
@@ -67,18 +69,26 @@ impl BrokerWatcher {
                     if bg_stop.load(Ordering::Relaxed) {
                         break;
                     }
-                    if !wsl_home_resolved
-                        && bg_paths
-                            .wsl_distro
-                            .as_deref()
-                            .is_some_and(paths::is_wsl_distro_running)
-                    {
-                        bg_paths.refresh_wsl_home(None);
-                        wsl_home_resolved = true;
-                    }
+                    let current_paths = {
+                        let need_refresh = !wsl_home_resolved
+                            && bg_paths
+                                .read()
+                                .unwrap()
+                                .wsl_distro
+                                .as_deref()
+                                .is_some_and(paths::is_wsl_distro_running);
+                        if need_refresh {
+                            bg_paths
+                                .write()
+                                .unwrap()
+                                .refresh_wsl_home(wsl_user.as_deref());
+                            wsl_home_resolved = true;
+                        }
+                        bg_paths.read().unwrap().clone()
+                    };
                     gen += 1;
                     let next = read_snapshot(
-                        &bg_paths,
+                        &current_paths,
                         bg_ipc.as_ref(),
                         bg_allow.load(Ordering::Relaxed),
                         gen,
@@ -88,7 +98,7 @@ impl BrokerWatcher {
                         snapshot_changed(&guard, &next)
                     };
                     if changed {
-                        *bg_snap.write().unwrap() = next;
+                        *bg_snap.write().unwrap() = Arc::new(next);
                         if let Some(cb) = &on_change {
                             cb();
                         }
@@ -99,7 +109,7 @@ impl BrokerWatcher {
             .ok();
 
         Self {
-            paths,
+            paths: shared_paths,
             snapshot,
             stop,
             ipc,
@@ -107,12 +117,12 @@ impl BrokerWatcher {
         }
     }
 
-    pub fn snapshot(&self) -> BrokerSnapshot {
-        self.snapshot.read().unwrap().clone()
+    pub fn snapshot(&self) -> Arc<BrokerSnapshot> {
+        Arc::clone(&self.snapshot.read().unwrap())
     }
 
-    pub fn paths(&self) -> &BrokerPaths {
-        &self.paths
+    pub fn paths(&self) -> BrokerPaths {
+        self.paths.read().unwrap().clone()
     }
 
     pub fn ipc(&self) -> Option<&IpcEndpoint> {
@@ -123,15 +133,16 @@ impl BrokerWatcher {
         self.allow_wsl_exec.store(true, Ordering::Relaxed);
     }
 
-    pub fn refresh_now(&self) -> BrokerSnapshot {
+    pub fn refresh_now(&self) -> Arc<BrokerSnapshot> {
         let gen = self.snapshot.read().unwrap().generation + 1;
-        let next = read_snapshot(
-            &self.paths,
+        let current_paths = self.paths();
+        let next = Arc::new(read_snapshot(
+            &current_paths,
             self.ipc.as_ref(),
             self.allow_wsl_exec.load(Ordering::Relaxed),
             gen,
-        );
-        *self.snapshot.write().unwrap() = next.clone();
+        ));
+        *self.snapshot.write().unwrap() = Arc::clone(&next);
         next
     }
 }
@@ -235,20 +246,24 @@ fn resolve_open_box(paths: &BrokerPaths) -> Option<(PathBuf, String)> {
     // Prefer `run/open.toml` written by `pwn-broker/boxes.py::acquire_open`.
     if let Ok(text) = fs::read_to_string(paths.open_lock()) {
         if let Ok(val) = toml::from_str::<toml::Value>(&text) {
-            let pid = val.get("pid").and_then(|v| v.as_integer()).unwrap_or(0);
+            let pid = parse_positive_pid(val.get("pid"));
             if let Some(folder_posix) = val.get("folder").and_then(|v| v.as_str()) {
                 // On local Linux verify PID liveness; on Windows WSL UNC trust the lock file
                 // unless the folder is gone (cannot inspect Linux /proc directly from Win32).
-                let alive = if paths.wsl_distro.is_some() {
-                    true
+                let alive = if paths.wsl_distro.is_some() || !cfg!(unix) {
+                    pid.is_some()
                 } else {
-                    pid > 0 && pid_alive_local(pid as u32)
+                    pid.is_some_and(pid_alive_local)
                 };
                 if alive {
                     let host = paths.posix_to_host(folder_posix);
                     if host.join("box.toml").is_file() {
                         return Some((host, folder_posix.to_string()));
                     }
+                } else if cfg!(unix) {
+                    // Stale open.toml with a dead broker process on local Linux: do not fall back
+                    // to a stale `run/box` file left by the same crashed process.
+                    return None;
                 }
             }
         }
@@ -505,8 +520,10 @@ fn load_scans(paths: &BrokerPaths, box_id: &str) -> Vec<ScanStatus> {
         let Ok(val) = toml::from_str::<toml::Value>(&raw) else {
             continue;
         };
-        let pid = val.get("pid").and_then(|v| v.as_integer()).unwrap_or(0) as u32;
-        if paths.wsl_distro.is_none() && (pid == 0 || !pid_alive_local(pid)) {
+        let Some(pid) = parse_positive_pid(val.get("pid")) else {
+            continue;
+        };
+        if paths.wsl_distro.is_none() && !pid_alive_local(pid) {
             continue;
         }
         scans.push(ScanStatus {
@@ -565,7 +582,11 @@ fn load_recordings(paths: &BrokerPaths, box_posix: Option<&str>) -> Vec<Recordin
             continue;
         }
         if let Some(prefix) = box_posix {
-            if !cast_posix.starts_with(prefix) {
+            let trimmed_prefix = prefix.trim_end_matches('/');
+            let matches_box = cast_posix
+                .strip_prefix(trimmed_prefix)
+                .is_some_and(|rest| rest.starts_with('/'));
+            if !matches_box {
                 continue;
             }
         }
@@ -582,12 +603,17 @@ fn load_recordings(paths: &BrokerPaths, box_posix: Option<&str>) -> Vec<Recordin
 fn load_serve(paths: &BrokerPaths) -> Option<ServeStatus> {
     let raw = fs::read_to_string(paths.run_serve_marker()).ok()?;
     let val: toml::Value = toml::from_str(&raw).ok()?;
-    let pid = val.get("pid").and_then(|v| v.as_integer())? as u32;
-    if paths.wsl_distro.is_none() && (pid == 0 || !pid_alive_local(pid)) {
+    let pid = parse_positive_pid(val.get("pid"))?;
+    if paths.wsl_distro.is_none() && !pid_alive_local(pid) {
         return None;
     }
-    let address = val.get("address")?.as_str()?.to_string();
-    let port = val.get("port")?.as_integer()? as u16;
+    let raw_address = val.get("address")?.as_str()?;
+    let address = serve::sanitize_serve_address(raw_address);
+    let raw_port = val.get("port")?.as_integer()?;
+    if !(1..=65535).contains(&raw_port) {
+        return None;
+    }
+    let port = raw_port as u16;
     let secret = val.get("secret")?.as_str()?.to_string();
     let folder_posix = val.get("folder")?.as_str()?.to_string();
     let target_upload_host = paths.posix_to_host(&folder_posix);
@@ -599,6 +625,7 @@ fn load_serve(paths: &BrokerPaths) -> Option<ServeStatus> {
         &secret,
     );
     let base = serve::base_url(&address, port);
+    let upload_base = serve::upload_base_url(&address, port, &secret);
     Some(ServeStatus {
         pid,
         box_id: val
@@ -617,7 +644,7 @@ fn load_serve(paths: &BrokerPaths) -> Option<ServeStatus> {
             .unwrap_or("")
             .to_string(),
         folder_posix,
-        upload_url_template: format!("{base}/{secret}/<filename>"),
+        upload_url_template: format!("{upload_base}<filename>"),
         base_url: base,
         secret,
         address,
@@ -630,8 +657,8 @@ fn load_vpn(paths: &BrokerPaths, allow_wsl_exec: bool) -> VpnStatus {
     let mut vpn = VpnStatus::default();
     if let Ok(raw) = fs::read_to_string(paths.run_vpn_marker()) {
         if let Ok(val) = toml::from_str::<toml::Value>(&raw) {
-            let pid = val.get("pid").and_then(|v| v.as_integer()).unwrap_or(0) as u32;
-            let alive = paths.wsl_distro.is_some() || (pid > 0 && pid_alive_local(pid));
+            let pid = parse_positive_pid(val.get("pid"));
+            let alive = paths.wsl_distro.is_some() || pid.is_some_and(pid_alive_local);
             if alive {
                 vpn.running = true;
                 vpn.file = val.get("file").and_then(|v| v.as_str()).map(String::from);
@@ -668,12 +695,15 @@ fn detect_tunnel_ip(paths: &BrokerPaths, allow_wsl_exec: bool) -> Option<(String
 
     #[cfg(target_os = "windows")]
     {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         if !allow_wsl_exec {
             return None;
         }
         let distro = paths.wsl_distro.as_deref()?;
         let out = Command::new("wsl.exe")
             .args(["-d", distro, "--", "ip", "-j", "-4", "addr", "show"])
+            .creation_flags(CREATE_NO_WINDOW)
             .output()
             .ok()?;
         if !out.status.success() {
@@ -719,10 +749,19 @@ fn str_list(val: Option<&toml::Value>) -> Vec<String> {
         .unwrap_or_default()
 }
 
+fn parse_positive_pid(val: Option<&toml::Value>) -> Option<u32> {
+    let raw = val?.as_integer()?;
+    if (1..=i32::MAX as i64).contains(&raw) {
+        Some(raw as u32)
+    } else {
+        None
+    }
+}
+
 pub fn pid_alive_local(pid: u32) -> bool {
     #[cfg(unix)]
     {
-        if pid == 0 {
+        if pid == 0 || pid > i32::MAX as u32 {
             return false;
         }
         let res = unsafe { libc::kill(pid as libc::pid_t, 0) };

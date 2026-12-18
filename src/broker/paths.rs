@@ -9,6 +9,29 @@ use std::path::{Path, PathBuf};
 
 use crate::config::Config;
 
+/// Check that a single path segment (WSL distro name, `box_id`, etc.) cannot escape its parent.
+pub fn is_safe_path_component(seg: &str) -> bool {
+    !seg.is_empty()
+        && seg != "."
+        && seg != ".."
+        && !seg.contains('/')
+        && !seg.contains('\\')
+        && !seg.contains(':')
+        && !seg.contains('\0')
+        && seg
+            .chars()
+            .all(|c| !c.is_control())
+}
+
+fn sanitize_distro(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if is_safe_path_component(trimmed) {
+        trimmed.to_string()
+    } else {
+        "kali-linux".to_string()
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct BrokerPaths {
     /// Host-accessible path to `/opt/pwn-broker`.
@@ -61,9 +84,10 @@ impl BrokerPaths {
             }
 
             if allow_wsl_bridge {
-                let distro = wsl_distro_override
+                let raw_distro = wsl_distro_override
                     .map(String::from)
                     .unwrap_or_else(|| config.backend.wsl_distro.clone());
+                let distro = sanitize_distro(&raw_distro);
                 let wsl_root = PathBuf::from(format!(r"\\wsl.localhost\{distro}"));
                 let opt = wsl_root.join("opt").join("pwn-broker");
                 let (home, home_posix) = if let Some(h) = home_cfg {
@@ -171,7 +195,12 @@ impl BrokerPaths {
     }
 
     pub fn run_scans_dir(&self, box_id: &str) -> PathBuf {
-        self.run().join("scans").join(box_id)
+        let safe_id = if is_safe_path_component(box_id) {
+            box_id
+        } else {
+            "_invalid_"
+        };
+        self.run().join("scans").join(safe_id)
     }
 
     pub fn upload_tools_dir(&self) -> PathBuf {
@@ -196,11 +225,30 @@ impl BrokerPaths {
 
     /// Translate a POSIX path stored inside `pwn-broker` TOML/marker files
     /// (e.g. `/home/kali/pwn-broker/active/2026-11-14_htb_forest`) into a host path.
+    ///
+    /// Rejects Windows drive prefixes, backslashes, and `..` escapes out of the WSL share root.
     pub fn posix_to_host(&self, posix: &str) -> PathBuf {
         if let Some(distro) = &self.wsl_distro {
+            let safe_distro = sanitize_distro(distro);
             if let Some(rel) = posix.strip_prefix('/') {
-                let mut out = PathBuf::from(format!(r"\\wsl.localhost\{distro}"));
-                for seg in rel.split('/').filter(|s| !s.is_empty()) {
+                let mut clean_segs: Vec<&str> = Vec::new();
+                for seg in rel.split('/') {
+                    if seg.is_empty() || seg == "." {
+                        continue;
+                    }
+                    if seg == ".." {
+                        clean_segs.pop();
+                        continue;
+                    }
+                    // Never allow backslashes, drive colons, or NUL inside a POSIX segment
+                    // (on Windows `PathBuf::push("C:\\Windows")` would replace the UNC root!).
+                    if seg.contains('\\') || seg.contains(':') || seg.contains('\0') {
+                        return PathBuf::from(format!(r"\\wsl.localhost\{safe_distro}"));
+                    }
+                    clean_segs.push(seg);
+                }
+                let mut out = PathBuf::from(format!(r"\\wsl.localhost\{safe_distro}"));
+                for seg in clean_segs {
                     out.push(seg);
                 }
                 return out;
@@ -229,8 +277,11 @@ impl BrokerPaths {
 
 #[cfg(target_os = "windows")]
 pub fn is_wsl_distro_running(wanted: &str) -> bool {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let Ok(out) = std::process::Command::new("wsl.exe")
         .args(["-l", "-q", "--running"])
+        .creation_flags(CREATE_NO_WINDOW)
         .output()
     else {
         return false;

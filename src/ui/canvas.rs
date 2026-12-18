@@ -9,11 +9,37 @@ pub struct Canvas<'a> {
     pub buf: &'a mut [u32],
     pub width: u32,
     pub height: u32,
+    clip_x0: i32,
+    clip_y0: i32,
+    clip_x1: i32,
+    clip_y1: i32,
 }
 
 impl<'a> Canvas<'a> {
     pub fn new(buf: &'a mut [u32], width: u32, height: u32) -> Self {
-        Self { buf, width, height }
+        Self {
+            buf,
+            width,
+            height,
+            clip_x0: 0,
+            clip_y0: 0,
+            clip_x1: width as i32,
+            clip_y1: height as i32,
+        }
+    }
+
+    pub fn set_clip(&mut self, x: i32, y: i32, w: i32, h: i32) {
+        self.clip_x0 = x.clamp(0, self.width as i32);
+        self.clip_y0 = y.clamp(0, self.height as i32);
+        self.clip_x1 = (x + w).clamp(self.clip_x0, self.width as i32);
+        self.clip_y1 = (y + h).clamp(self.clip_y0, self.height as i32);
+    }
+
+    pub fn reset_clip(&mut self) {
+        self.clip_x0 = 0;
+        self.clip_y0 = 0;
+        self.clip_x1 = self.width as i32;
+        self.clip_y1 = self.height as i32;
     }
 
     pub fn clear(&mut self, color: Rgb) {
@@ -22,7 +48,7 @@ impl<'a> Canvas<'a> {
 
     #[inline]
     pub fn set_pixel(&mut self, x: i32, y: i32, color: Rgb) {
-        if x < 0 || y < 0 || x >= self.width as i32 || y >= self.height as i32 {
+        if x < self.clip_x0 || y < self.clip_y0 || x >= self.clip_x1 || y >= self.clip_y1 {
             return;
         }
         self.buf[y as usize * self.width as usize + x as usize] = color.to_u32();
@@ -30,7 +56,12 @@ impl<'a> Canvas<'a> {
 
     #[inline]
     pub fn blend_pixel(&mut self, x: i32, y: i32, fg: Rgb, alpha: u8) {
-        if alpha == 0 || x < 0 || y < 0 || x >= self.width as i32 || y >= self.height as i32 {
+        if alpha == 0
+            || x < self.clip_x0
+            || y < self.clip_y0
+            || x >= self.clip_x1
+            || y >= self.clip_y1
+        {
             return;
         }
         let idx = y as usize * self.width as usize + x as usize;
@@ -46,10 +77,10 @@ impl<'a> Canvas<'a> {
         if w <= 0 || h <= 0 {
             return;
         }
-        let x0 = x.max(0).min(self.width as i32) as usize;
-        let y0 = y.max(0).min(self.height as i32) as usize;
-        let x1 = (x + w).max(0).min(self.width as i32) as usize;
-        let y1 = (y + h).max(0).min(self.height as i32) as usize;
+        let x0 = x.max(self.clip_x0).min(self.clip_x1) as usize;
+        let y0 = y.max(self.clip_y0).min(self.clip_y1) as usize;
+        let x1 = (x + w).max(self.clip_x0).min(self.clip_x1) as usize;
+        let y1 = (y + h).max(self.clip_y0).min(self.clip_y1) as usize;
         if x0 >= x1 || y0 >= y1 {
             return;
         }
@@ -69,10 +100,13 @@ impl<'a> Canvas<'a> {
             self.fill_rect(x, y, w, h, color);
             return;
         }
-        let x0 = x.max(0).min(self.width as i32) as usize;
-        let y0 = y.max(0).min(self.height as i32) as usize;
-        let x1 = (x + w).max(0).min(self.width as i32) as usize;
-        let y1 = (y + h).max(0).min(self.height as i32) as usize;
+        let x0 = x.max(self.clip_x0).min(self.clip_x1) as usize;
+        let y0 = y.max(self.clip_y0).min(self.clip_y1) as usize;
+        let x1 = (x + w).max(self.clip_x0).min(self.clip_x1) as usize;
+        let y1 = (y + h).max(self.clip_y0).min(self.clip_y1) as usize;
+        if x0 >= x1 || y0 >= y1 {
+            return;
+        }
         let stride = self.width as usize;
         for row in y0..y1 {
             let base = row * stride;
@@ -160,16 +194,17 @@ impl<'a> Canvas<'a> {
         let gy0 = baseline_y - (m.height as i32 + m.ymin);
         let stride = self.width as usize;
 
+        let max_x = clip_x1.min(self.clip_x1);
         for row in 0..m.height {
             let py = gy0 + row as i32;
-            if py < 0 || py >= self.height as i32 {
+            if py < self.clip_y0 || py >= self.clip_y1 {
                 continue;
             }
             let src_row = row * m.width;
             let dst_row = py as usize * stride;
             for col in 0..m.width {
                 let px = gx0 + col as i32;
-                if px < 0 || px >= clip_x1 || px >= self.width as i32 {
+                if px < self.clip_x0 || px >= max_x {
                     continue;
                 }
                 let alpha = glyph.bitmap[src_row + col];

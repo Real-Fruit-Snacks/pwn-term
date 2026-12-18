@@ -21,6 +21,21 @@ pub const HORIZON_RULE_H: u32 = 2;
 pub const STATUS_HUD_H: u32 = 32;
 pub const PANE_HEADER_H: u32 = 22;
 
+#[inline]
+pub fn scaled_u32(px: u32, scale: f64) -> u32 {
+    ((px as f64) * scale.clamp(1.0, 4.0)).round() as u32
+}
+
+#[inline]
+pub fn scaled_i32(px: i32, scale: f64) -> i32 {
+    ((px as f64) * scale.clamp(1.0, 4.0)).round() as i32
+}
+
+#[inline]
+pub fn scaled_f32(px: f32, scale: f64) -> f32 {
+    (px as f64 * scale.clamp(1.0, 4.0)) as f32
+}
+
 /// Click hit-test targets captured during each render frame.
 #[derive(Debug, Clone, Default)]
 pub struct FrameHitMap {
@@ -29,6 +44,8 @@ pub struct FrameHitMap {
     pub hl_toggle_btn: Option<Rect>,
     pub theme_toggle_btn: Option<Rect>,
     pub panes: Vec<PaneRenderInfo>,
+    pub palette_visible_rows: usize,
+    pub search_matches: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -80,12 +97,19 @@ pub fn render_frame(
     toast: Option<&Toast>,
     window_focused: bool,
     padding_px: u32,
+    scale_factor: f64,
 ) -> FrameHitMap {
+    let scale = scale_factor.clamp(1.0, 4.0);
+    let tab_bar_h = scaled_u32(TAB_BAR_H, scale);
+    let horizon_h = scaled_u32(HORIZON_RULE_H, scale).max(2);
+    let status_hud_h = scaled_u32(STATUS_HUD_H, scale);
+    let pad_scaled = scaled_u32(padding_px, scale);
+
     let mut canvas = Canvas::new(buf, width, height);
     let mut hit = FrameHitMap::default();
     canvas.clear(palette.bg);
 
-    if width < 64 || height < TAB_BAR_H + HORIZON_RULE_H + STATUS_HUD_H + 16 {
+    if width < 64 || height < tab_bar_h + horizon_h + status_hud_h + 16 {
         return hit;
     }
 
@@ -98,19 +122,21 @@ pub fn render_frame(
         active_tab,
         panes,
         highlighter.enabled(),
+        tab_bar_h,
+        scale,
         &mut hit,
     );
     canvas.draw_horizon_rule(
         0,
-        TAB_BAR_H as i32,
+        tab_bar_h as i32,
         width as i32,
-        HORIZON_RULE_H as i32,
+        horizon_h as i32,
         palette,
     );
 
     // 2. Active Tab Workspace (BSP Split Panes)
-    let ws_top = TAB_BAR_H + HORIZON_RULE_H;
-    let ws_h = height.saturating_sub(ws_top + STATUS_HUD_H);
+    let ws_top = tab_bar_h + horizon_h;
+    let ws_h = height.saturating_sub(ws_top + status_hud_h);
     let ws_rect = Rect {
         x: 0,
         y: ws_top,
@@ -118,6 +144,7 @@ pub fn render_frame(
         h: ws_h,
     };
 
+    let mut active_search_matches = 0usize;
     if let Some(tab) = tabs.get(active_tab) {
         let layout_rects = tab.layout(ws_rect, 1);
         let multi_pane = layout_rects.len() > 1;
@@ -139,7 +166,7 @@ pub fn render_frame(
                     || pane.target_tag.is_some()
                     || pane.recorder.is_recording()
                     || tab.zoomed;
-                let info = render_pane(
+                let (info, pane_matches) = render_pane(
                     &mut canvas,
                     fonts,
                     palette,
@@ -157,12 +184,17 @@ pub fn render_frame(
                     } else {
                         None
                     },
-                    padding_px,
+                    pad_scaled,
+                    scale,
                 );
+                if pane_id == tab.focused {
+                    active_search_matches = pane_matches;
+                }
                 hit.panes.push(info);
             }
         }
     }
+    hit.search_matches = active_search_matches;
 
     // 3. Bottom Live `pwn-broker` Status HUD
     let focused_pane = tabs
@@ -172,26 +204,46 @@ pub fn render_frame(
         &mut canvas,
         fonts,
         palette,
-        height - STATUS_HUD_H,
+        height - status_hud_h,
+        status_hud_h,
         width,
         snapshot,
         focused_pane,
         panes,
+        scale,
     );
 
     // 4. Floating Search Bar (Ctrl+Shift+F)
     if search.open {
-        render_search_bar(&mut canvas, fonts, palette, width, ws_top + 8, search);
+        render_search_bar(
+            &mut canvas,
+            fonts,
+            palette,
+            width,
+            ws_top + scaled_u32(8, scale),
+            search,
+            active_search_matches,
+            scale,
+        );
     }
 
     // 5. Quick-Insert Command Palette Modal (Ctrl+K / Ctrl+Shift+P)
     if palette_modal.open {
-        render_palette_modal(&mut canvas, fonts, palette, width, height, palette_modal);
+        hit.palette_visible_rows =
+            render_palette_modal(&mut canvas, fonts, palette, width, height, palette_modal, scale);
     }
 
     // 6. Toast Notification (always painted above backdrop so feedback stays legible)
     if let Some(t) = toast {
-        render_toast(&mut canvas, fonts, palette, width, height - STATUS_HUD_H - 36, t);
+        render_toast(
+            &mut canvas,
+            fonts,
+            palette,
+            width,
+            height.saturating_sub(status_hud_h + scaled_u32(36, scale)),
+            t,
+            scale,
+        );
     }
 
     hit
@@ -206,20 +258,24 @@ fn render_tab_bar(
     active_tab: usize,
     panes: &HashMap<u64, Pane>,
     hl_enabled: bool,
+    tab_bar_h: u32,
+    scale: f64,
     hit: &mut FrameHitMap,
 ) {
     let w = canvas.width as i32;
-    let h = TAB_BAR_H as i32;
+    let h = tab_bar_h as i32;
     canvas.fill_rect(0, 0, w, h, palette.chrome_bg);
 
-    let font_sz = 12.0f32;
-    let badge_h = 22;
+    let font_sz = scaled_f32(12.0, scale);
+    let small_sz = scaled_f32(11.0, scale);
+    let badge_h = scaled_i32(22, scale);
     let badge_y = (h - badge_h) / 2;
 
     // Right-side controls first so we know max_x for tabs
     let theme_lbl = palette.kind.label();
-    let theme_w = (fonts.measure_text(FontFace::MonoRegular, theme_lbl, 11.0) as i32) + 18;
-    let theme_x = w - theme_w - 8;
+    let theme_w =
+        (fonts.measure_text(FontFace::MonoRegular, theme_lbl, small_sz) as i32) + scaled_i32(18, scale);
+    let theme_x = w - theme_w - scaled_i32(8, scale);
     canvas.fill_rounded_rect(
         theme_x,
         badge_y,
@@ -229,26 +285,26 @@ fn render_tab_bar(
         palette.badge_bg,
         Some(palette.badge_border),
     );
-    let asc = fonts.ui_ascent(11.0);
+    let asc = fonts.ui_ascent(small_sz);
     canvas.draw_text(
         fonts,
         FontFace::MonoRegular,
         theme_lbl,
-        theme_x + 9,
+        theme_x + scaled_i32(9, scale),
         badge_y + (badge_h + asc) / 2 - 1,
-        11.0,
+        small_sz,
         palette.fg_dim,
         theme_x + theme_w - 4,
     );
     hit.theme_toggle_btn = Some(Rect {
         x: theme_x.max(0) as u32,
-        y: badge_y as u32,
+        y: badge_y.max(0) as u32,
         w: theme_w.max(0) as u32,
-        h: badge_h as u32,
+        h: badge_h.max(0) as u32,
     });
 
-    let hl_w = 74;
-    let hl_x = theme_x - hl_w - 6;
+    let hl_w = scaled_i32(74, scale);
+    let hl_x = theme_x - hl_w - scaled_i32(6, scale);
     canvas.draw_token_badge(
         fonts,
         hl_x,
@@ -269,20 +325,20 @@ fn render_tab_bar(
         None,
         None,
         palette,
-        11.0,
+        small_sz,
         hl_x + hl_w,
     );
     hit.hl_toggle_btn = Some(Rect {
         x: hl_x.max(0) as u32,
-        y: badge_y as u32,
-        w: hl_w as u32,
-        h: badge_h as u32,
+        y: badge_y.max(0) as u32,
+        w: hl_w.max(0) as u32,
+        h: badge_h.max(0) as u32,
     });
 
-    let tabs_max_x = (hl_x - 38).max(120);
+    let tabs_max_x = (hl_x - scaled_i32(38, scale)).max(scaled_i32(120, scale));
 
     // Brand identifier token on far left
-    let mut x = 8;
+    let mut x = scaled_i32(8, scale);
     let brand_w = canvas.draw_token_badge(
         fonts,
         x,
@@ -295,15 +351,16 @@ fn render_tab_bar(
         Some(palette.chrome_surface),
         Some(palette.border),
         palette,
-        11.5,
+        scaled_f32(11.5, scale),
         tabs_max_x,
     );
-    x += brand_w + 10;
+    x += brand_w + scaled_i32(10, scale);
 
     // Tabs
-    let max_tab_w = ((tabs_max_x - x) / (tabs.len().max(1) as i32)).clamp(90, 210);
+    let max_tab_w = ((tabs_max_x - x) / (tabs.len().max(1) as i32))
+        .clamp(scaled_i32(90, scale), scaled_i32(210, scale));
     for (idx, tab) in tabs.iter().enumerate() {
-        if x + 60 > tabs_max_x {
+        if x + scaled_i32(60, scale) > tabs_max_x {
             break;
         }
         let is_active = idx == active_tab;
@@ -324,9 +381,11 @@ fn render_tab_bar(
             raw_title
         };
 
-        let rec_extra = if any_rec { 32 } else { 0 };
-        let tab_w = (fonts.measure_text(FontFace::UiBold, &label, font_sz) as i32 + 44 + rec_extra)
-            .clamp(92, max_tab_w.max(240))
+        let rec_extra = if any_rec { scaled_i32(32, scale) } else { 0 };
+        let tab_w = (fonts.measure_text(FontFace::UiBold, &label, font_sz) as i32
+            + scaled_i32(44, scale)
+            + rec_extra)
+            .clamp(scaled_i32(92, scale), max_tab_w.max(scaled_i32(240, scale)))
             .min(tabs_max_x - x);
 
         let bg = if is_active {
@@ -339,20 +398,22 @@ fn render_tab_bar(
         } else {
             palette.chrome_bg
         };
-        canvas.fill_rounded_rect(x, 5, tab_w, h - 7, 4, bg, Some(border));
+        let tab_top = scaled_i32(5, scale);
+        let tab_h = h - scaled_i32(7, scale);
+        canvas.fill_rounded_rect(x, tab_top, tab_w, tab_h, 4, bg, Some(border));
         if is_active {
             canvas.fill_rect(x + 2, h - 3, tab_w - 4, 2, palette.beacon_fill);
         }
 
         let num_str = format!("{}", idx + 1);
-        let base_y = 5 + (h - 7 + fonts.ui_ascent(font_sz)) / 2 - 1;
+        let base_y = tab_top + (tab_h + fonts.ui_ascent(font_sz)) / 2 - 1;
         let num_end = canvas.draw_text(
             fonts,
             FontFace::MonoBold,
             &num_str,
-            x + 8,
+            x + scaled_i32(8, scale),
             base_y,
-            11.0,
+            small_sz,
             if is_active {
                 palette.beacon_ink
             } else {
@@ -360,7 +421,7 @@ fn render_tab_bar(
             },
             x + tab_w - 6,
         );
-        let mut text_x = num_end + 7;
+        let mut text_x = num_end + scaled_i32(7, scale);
         if any_rec {
             let rec_end = canvas.draw_text(
                 fonts,
@@ -368,11 +429,11 @@ fn render_tab_bar(
                 "REC",
                 text_x,
                 base_y,
-                10.5,
+                scaled_f32(10.5, scale),
                 palette.fault_ink,
                 x + tab_w - 6,
             );
-            text_x = rec_end + 5;
+            text_x = rec_end + scaled_i32(5, scale);
         }
         canvas.draw_text(
             fonts,
@@ -390,24 +451,24 @@ fn render_tab_bar(
             } else {
                 palette.fg_dim
             },
-            x + tab_w - 8,
+            x + tab_w - scaled_i32(8, scale),
         );
 
         hit.tabs.push((
             idx,
             Rect {
-                x: x as u32,
-                y: 4,
-                w: tab_w as u32,
-                h: (h - 6) as u32,
+                x: x.max(0) as u32,
+                y: tab_top.max(0) as u32,
+                w: tab_w.max(0) as u32,
+                h: tab_h.max(0) as u32,
             },
         ));
-        x += tab_w + 4;
+        x += tab_w + scaled_i32(4, scale);
     }
 
     // New tab `+` button
-    let plus_w = 26;
-    if x + plus_w <= hl_x - 6 {
+    let plus_w = scaled_i32(26, scale);
+    if x + plus_w <= hl_x - scaled_i32(6, scale) {
         canvas.fill_rounded_rect(
             x,
             badge_y,
@@ -417,22 +478,23 @@ fn render_tab_bar(
             palette.badge_bg,
             Some(palette.badge_border),
         );
-        let base_y = badge_y + (badge_h + fonts.ui_ascent(14.0)) / 2 - 1;
+        let plus_sz = scaled_f32(14.0, scale);
+        let base_y = badge_y + (badge_h + fonts.ui_ascent(plus_sz)) / 2 - 1;
         canvas.draw_text(
             fonts,
             FontFace::MonoBold,
             "+",
-            x + 8,
+            x + scaled_i32(8, scale),
             base_y,
-            14.0,
+            plus_sz,
             palette.steel_ink,
             x + plus_w - 2,
         );
         hit.new_tab_btn = Some(Rect {
-            x: x as u32,
-            y: badge_y as u32,
-            w: plus_w as u32,
-            h: badge_h as u32,
+            x: x.max(0) as u32,
+            y: badge_y.max(0) as u32,
+            w: plus_w.max(0) as u32,
+            h: badge_h.max(0) as u32,
         });
     }
 }
@@ -453,7 +515,17 @@ fn render_pane(
     highlighter: &mut SemanticHighlighter,
     search_needle: Option<&str>,
     padding_px: u32,
-) -> PaneRenderInfo {
+    scale: f64,
+) -> (PaneRenderInfo, usize) {
+    // Strictly clip all drawing inside this pane so glyphs, backgrounds, cursors, and
+    // highlights can never bleed over the 1px split divider into a sibling pane.
+    canvas.set_clip(
+        outer.x as i32,
+        outer.y as i32,
+        outer.w as i32,
+        outer.h as i32,
+    );
+
     // Fill pane background
     canvas.fill_rect(
         outer.x as i32,
@@ -463,7 +535,12 @@ fn render_pane(
         palette.bg,
     );
 
-    let header_h = if show_header { PANE_HEADER_H } else { 0 };
+    let header_h = if show_header {
+        scaled_u32(PANE_HEADER_H, scale)
+    } else {
+        0
+    };
+    let hdr_sz = scaled_f32(11.0, scale);
     if show_header && outer.h > header_h {
         let hx = outer.x as i32;
         let hy = outer.y as i32;
@@ -482,9 +559,9 @@ fn render_pane(
             },
         );
 
-        let mut px = hx + 8;
-        let base_y = hy + (hh + fonts.ui_ascent(11.0)) / 2 - 1;
-        let max_x = hx + hw - 8;
+        let mut px = hx + scaled_i32(8, scale);
+        let base_y = hy + (hh + fonts.ui_ascent(hdr_sz)) / 2 - 1;
+        let max_x = hx + hw - scaled_i32(8, scale);
 
         let backend_lbl = pane.backend.short_label();
         px = canvas.draw_text(
@@ -493,14 +570,14 @@ fn render_pane(
             &backend_lbl,
             px,
             base_y,
-            11.0,
+            hdr_sz,
             if is_tab_active_pane {
                 palette.steel_ink
             } else {
                 palette.fg_dim
             },
             max_x,
-        ) + 10;
+        ) + scaled_i32(10, scale);
 
         if let Some(tag) = &pane.target_tag {
             let ip_suffix = snapshot
@@ -514,10 +591,10 @@ fn render_pane(
                 &format!("[tgt:{tag}{ip_suffix}]"),
                 px,
                 base_y,
-                11.0,
+                hdr_sz,
                 palette.beacon_ink,
                 max_x,
-            ) + 10;
+            ) + scaled_i32(10, scale);
         }
 
         if let Some((rec_tgt, secs)) = pane.recorder.status() {
@@ -527,10 +604,10 @@ fn render_pane(
                 &format!("[REC {rec_tgt} {}]", format_duration(secs)),
                 px,
                 base_y,
-                11.0,
+                hdr_sz,
                 palette.fault_ink,
                 max_x,
-            ) + 10;
+            ) + scaled_i32(10, scale);
         }
 
         if zoomed {
@@ -540,7 +617,7 @@ fn render_pane(
                 "[ZOOM]",
                 px,
                 base_y,
-                11.0,
+                hdr_sz,
                 palette.warn_ink,
                 max_x,
             );
@@ -550,14 +627,14 @@ fn render_pane(
         let scroll_off = pane.term.lock().grid().display_offset();
         if scroll_off > 0 {
             let s = format!("[+{scroll_off}L]");
-            let sw = fonts.measure_text(FontFace::MonoBold, &s, 11.0) as i32;
+            let sw = fonts.measure_text(FontFace::MonoBold, &s, hdr_sz) as i32;
             canvas.draw_text(
                 fonts,
                 FontFace::MonoBold,
                 &s,
-                (hx + hw - sw - 8).max(px),
+                (hx + hw - sw - scaled_i32(8, scale)).max(px),
                 base_y,
-                11.0,
+                hdr_sz,
                 palette.warn_ink,
                 hx + hw - 4,
             );
@@ -711,6 +788,7 @@ fn render_pane(
         }
     }
 
+    let mut total_search_matches = 0usize;
     for (row_idx, cells) in row_cells.iter().enumerate() {
         let py = grid_rect.y as i32 + (row_idx as i32 * metrics.cell_h as i32);
         if py >= (outer.y + outer.h) as i32 {
@@ -725,6 +803,7 @@ fn render_pane(
             .as_deref()
             .map(|needle| find_search_cols(row_text, col_by_byte, needle))
             .unwrap_or_default();
+        total_search_matches += search_ranges.len();
 
         // Draw cells
         let mut span_cursor = 0usize;
@@ -897,12 +976,17 @@ fn render_pane(
         );
     }
 
-    PaneRenderInfo {
-        pane_id: pane.id,
-        outer,
-        grid_rect,
-        row_highlights,
-    }
+    canvas.reset_clip();
+
+    (
+        PaneRenderInfo {
+            pane_id: pane.id,
+            outer,
+            grid_rect,
+            row_highlights,
+        },
+        total_search_matches,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -911,25 +995,28 @@ fn render_status_hud(
     fonts: &mut FontAtlas,
     palette: &Palette,
     y: u32,
+    status_hud_h: u32,
     width: u32,
     snapshot: &BrokerSnapshot,
     focused_pane: Option<&Pane>,
     panes: &HashMap<u64, Pane>,
+    scale: f64,
 ) {
     let w = width as i32;
-    let h = STATUS_HUD_H as i32;
+    let h = status_hud_h as i32;
     let y0 = y as i32;
     canvas.fill_rect(0, y0, w, h, palette.chrome_bg);
     canvas.fill_rect(0, y0, w, 1, palette.border);
 
-    let badge_h = 22;
+    let badge_h = scaled_i32(22, scale);
     let badge_y = y0 + (h - badge_h) / 2 + 1;
-    let sz = 11.0f32;
+    let sz = scaled_f32(11.0, scale);
+    let gap = scaled_i32(6, scale);
 
     // Right-side summary first (elapsed timer + palette hint)
-    let mut right_x = w - 8;
+    let mut right_x = w - scaled_i32(8, scale);
     let hint = "Ctrl+K palette";
-    let hint_w = fonts.measure_text(FontFace::MonoRegular, hint, sz) as i32 + 14;
+    let hint_w = fonts.measure_text(FontFace::MonoRegular, hint, sz) as i32 + scaled_i32(14, scale);
     right_x -= hint_w;
     canvas.fill_rounded_rect(
         right_x,
@@ -945,7 +1032,7 @@ fn render_status_hud(
         fonts,
         FontFace::MonoRegular,
         hint,
-        right_x + 7,
+        right_x + scaled_i32(7, scale),
         badge_y + (badge_h + asc) / 2 - 1,
         sz,
         palette.fg_dim,
@@ -953,8 +1040,8 @@ fn render_status_hud(
     );
 
     if let Some(elapsed) = snapshot.elapsed_hhmm() {
-        let ew = fonts.measure_text(FontFace::MonoBold, &elapsed, sz) as i32 + 16;
-        right_x -= ew + 6;
+        let ew = fonts.measure_text(FontFace::MonoBold, &elapsed, sz) as i32 + scaled_i32(16, scale);
+        right_x -= ew + gap;
         canvas.draw_token_badge(
             fonts,
             right_x,
@@ -976,8 +1063,8 @@ fn render_status_hud(
         let lbl = format!("{}", snapshot.creds.len());
         let cw = fonts.measure_text(FontFace::MonoBold, "[cred]", sz) as i32
             + fonts.measure_text(FontFace::MonoRegular, &lbl, sz) as i32
-            + 19;
-        right_x -= cw + 6;
+            + scaled_i32(19, scale);
+        right_x -= cw + gap;
         canvas.draw_token_badge(
             fonts,
             right_x,
@@ -999,8 +1086,8 @@ fn render_status_hud(
         let lbl = format!("{}", snapshot.playbooks.len());
         let pw = fonts.measure_text(FontFace::MonoBold, "[pb]", sz) as i32
             + fonts.measure_text(FontFace::MonoRegular, &lbl, sz) as i32
-            + 19;
-        right_x -= pw + 6;
+            + scaled_i32(19, scale);
+        right_x -= pw + gap;
         canvas.draw_token_badge(
             fonts,
             right_x,
@@ -1018,8 +1105,8 @@ fn render_status_hud(
         );
     }
 
-    let left_max = (right_x - 8).max(200);
-    let mut x = 8;
+    let left_max = (right_x - scaled_i32(8, scale)).max(scaled_i32(200, scale));
+    let mut x = scaled_i32(8, scale);
 
     // 1. Box badge
     if let Some(b) = &snapshot.active_box {
@@ -1210,6 +1297,7 @@ fn render_status_hud(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_search_bar(
     canvas: &mut Canvas<'_>,
     fonts: &mut FontAtlas,
@@ -1217,10 +1305,12 @@ fn render_search_bar(
     width: u32,
     y: u32,
     search: &SearchState,
+    match_count: usize,
+    scale: f64,
 ) {
-    let bw = 320i32.min(width as i32 - 24);
-    let bh = 32;
-    let bx = width as i32 - bw - 14;
+    let bw = scaled_i32(340, scale).min(width as i32 - scaled_i32(24, scale));
+    let bh = scaled_i32(32, scale);
+    let bx = width as i32 - bw - scaled_i32(14, scale);
     let by = y as i32;
     canvas.fill_rounded_rect(
         bx,
@@ -1231,37 +1321,68 @@ fn render_search_bar(
         palette.chrome_elevated,
         Some(palette.border_active),
     );
-    let asc = fonts.ui_ascent(12.5);
+    let sz_tag = scaled_f32(11.5, scale);
+    let sz_txt = scaled_f32(12.0, scale);
+    let asc = fonts.ui_ascent(scaled_f32(12.5, scale));
     let base_y = by + (bh + asc) / 2 - 1;
     let end = canvas.draw_text(
         fonts,
         FontFace::MonoBold,
         "[find]",
-        bx + 8,
+        bx + scaled_i32(8, scale),
         base_y,
-        11.5,
+        sz_tag,
         palette.beacon_ink,
-        bx + bw - 8,
+        bx + bw - scaled_i32(8, scale),
     );
+    let count_lbl = if search.query.is_empty() {
+        String::new()
+    } else {
+        format!("[{match_count}]")
+    };
+    let count_w = if count_lbl.is_empty() {
+        0
+    } else {
+        fonts.measure_text(FontFace::MonoBold, &count_lbl, sz_tag) as i32 + scaled_i32(10, scale)
+    };
     let text = if search.query.is_empty() {
         "type to search viewport..."
     } else {
         search.query.as_str()
     };
-    canvas.draw_text(
+    let text_max = bx + bw - scaled_i32(10, scale) - count_w;
+    let q_end = canvas.draw_text(
         fonts,
         FontFace::MonoRegular,
         text,
-        end + 8,
+        end + scaled_i32(8, scale),
         base_y,
-        12.0,
+        sz_txt,
         if search.query.is_empty() {
             palette.fg_dim
         } else {
             palette.fg
         },
-        bx + bw - 10,
+        text_max,
     );
+    if !search.query.is_empty() {
+        let caret_x = (q_end + 2).min(text_max - 2);
+        canvas.fill_rect(caret_x, by + scaled_i32(7, scale), 2, bh - scaled_i32(14, scale), palette.beacon_ink);
+        canvas.draw_text(
+            fonts,
+            FontFace::MonoBold,
+            &count_lbl,
+            bx + bw - count_w,
+            base_y,
+            sz_tag,
+            if match_count > 0 {
+                palette.ok_ink
+            } else {
+                palette.fg_dim
+            },
+            bx + bw - scaled_i32(6, scale),
+        );
+    }
 }
 
 fn render_toast(
@@ -1271,6 +1392,7 @@ fn render_toast(
     width: u32,
     y: u32,
     toast: &Toast,
+    scale: f64,
 ) {
     let (tag, col) = match toast.kind {
         ToastKind::Ok => ("[ok]", palette.ok_ink),
@@ -1278,12 +1400,12 @@ fn render_toast(
         ToastKind::Warn => ("[!]", palette.warn_ink),
         ToastKind::Fail => ("[x]", palette.fault_ink),
     };
-    let sz = 12.0f32;
+    let sz = scaled_f32(12.0, scale);
     let msg_w = fonts.measure_text(FontFace::MonoRegular, &toast.message, sz) as i32;
     let tag_w = fonts.measure_text(FontFace::MonoBold, tag, sz) as i32;
-    let bw = (tag_w + msg_w + 26).min(width as i32 - 32);
-    let bh = 28;
-    let bx = width as i32 - bw - 12;
+    let bw = (tag_w + msg_w + scaled_i32(26, scale)).min(width as i32 - scaled_i32(32, scale));
+    let bh = scaled_i32(28, scale);
+    let bx = width as i32 - bw - scaled_i32(12, scale);
     let by = y as i32;
     canvas.fill_rounded_rect(bx, by, bw, bh, 4, palette.chrome_elevated, Some(col));
     let base_y = by + (bh + fonts.ui_ascent(sz)) / 2 - 1;
@@ -1291,7 +1413,7 @@ fn render_toast(
         fonts,
         FontFace::MonoBold,
         tag,
-        bx + 9,
+        bx + scaled_i32(9, scale),
         base_y,
         sz,
         col,
@@ -1301,11 +1423,11 @@ fn render_toast(
         fonts,
         FontFace::MonoRegular,
         &toast.message,
-        nx + 7,
+        nx + scaled_i32(7, scale),
         base_y,
         sz,
         palette.fg,
-        bx + bw - 8,
+        bx + bw - scaled_i32(8, scale),
     );
 }
 
@@ -1316,14 +1438,17 @@ fn render_palette_modal(
     width: u32,
     height: u32,
     modal: &CommandPalette,
-) {
+    scale: f64,
+) -> usize {
     // Dim backdrop
     canvas.fill_rect_alpha(0, 0, width as i32, height as i32, Rgb::from_hex(0x000000), 145);
 
-    let mw = (width as i32 - 80).clamp(420, 780);
-    let mh = (height as i32 - 120).clamp(260, 520);
+    let mw = (width as i32 - scaled_i32(80, scale))
+        .clamp(scaled_i32(420, scale).min(width as i32 - 16), scaled_i32(780, scale));
+    let mh = (height as i32 - scaled_i32(120, scale))
+        .clamp(scaled_i32(240, scale).min(height as i32 - 32), scaled_i32(520, scale));
     let mx = (width as i32 - mw) / 2;
-    let my = ((height as i32 - mh) / 3).max(46);
+    let my = ((height as i32 - mh) / 3).max(scaled_i32(46, scale));
 
     canvas.fill_rounded_rect(
         mx,
@@ -1338,7 +1463,7 @@ fn render_palette_modal(
 
     // Inline placeholder fill mode (when a playbook command still has `<Placeholder>`)
     if let Some(prompt) = &modal.placeholder_prompt {
-        let base1 = my + 32;
+        let base1 = my + scaled_i32(32, scale);
         canvas.draw_text(
             fonts,
             FontFace::MonoBold,
@@ -1348,19 +1473,20 @@ fn render_palette_modal(
                 prompt.pending.len(),
                 prompt.current_placeholder()
             ),
-            mx + 16,
+            mx + scaled_i32(16, scale),
             base1,
-            13.5,
+            scaled_f32(13.5, scale),
             palette.beacon_ink,
-            mx + mw - 16,
+            mx + mw - scaled_i32(16, scale),
         );
         // Input box
-        let iy = my + 48;
+        let iy = my + scaled_i32(48, scale);
+        let ih = scaled_i32(34, scale);
         canvas.fill_rounded_rect(
-            mx + 16,
+            mx + scaled_i32(16, scale),
             iy,
-            mw - 32,
-            34,
+            mw - scaled_i32(32, scale),
+            ih,
             4,
             palette.bg,
             Some(palette.border_active),
@@ -1370,29 +1496,29 @@ fn render_palette_modal(
             fonts,
             FontFace::MonoRegular,
             &input_txt,
-            mx + 26,
-            iy + 22,
-            13.5,
+            mx + scaled_i32(26, scale),
+            iy + scaled_i32(22, scale),
+            scaled_f32(13.5, scale),
             palette.fg,
-            mx + mw - 24,
+            mx + mw - scaled_i32(24, scale),
         );
         // Live preview
         canvas.draw_text(
             fonts,
             FontFace::UiBold,
             "Preview (Enter to confirm, Esc to cancel):",
-            mx + 16,
-            iy + 60,
-            12.0,
+            mx + scaled_i32(16, scale),
+            iy + scaled_i32(60, scale),
+            scaled_f32(12.0, scale),
             palette.fg_dim,
-            mx + mw - 16,
+            mx + mw - scaled_i32(16, scale),
         );
         let pv = prompt.preview();
         canvas.fill_rounded_rect(
-            mx + 16,
-            iy + 72,
-            mw - 32,
-            46,
+            mx + scaled_i32(16, scale),
+            iy + scaled_i32(72, scale),
+            mw - scaled_i32(32, scale),
+            scaled_i32(46, scale),
             4,
             palette.badge_bg,
             Some(palette.badge_border),
@@ -1401,23 +1527,24 @@ fn render_palette_modal(
             fonts,
             FontFace::MonoRegular,
             &pv,
-            mx + 24,
-            iy + 100,
-            12.5,
+            mx + scaled_i32(24, scale),
+            iy + scaled_i32(100, scale),
+            scaled_f32(12.5, scale),
             palette.ok_ink,
-            mx + mw - 24,
+            mx + mw - scaled_i32(24, scale),
         );
-        return;
+        return 1;
     }
 
     // Header input row
-    let header_h = 44;
-    let q_y = my + 10;
+    let header_h = scaled_i32(44, scale);
+    let q_y = my + scaled_i32(10, scale);
+    let q_h = scaled_i32(34, scale);
     canvas.fill_rounded_rect(
-        mx + 12,
+        mx + scaled_i32(12, scale),
         q_y,
-        mw - 24,
-        34,
+        mw - scaled_i32(24, scale),
+        q_h,
         4,
         palette.bg,
         Some(palette.border_active),
@@ -1427,38 +1554,61 @@ fn render_palette_modal(
     } else {
         "[pwn]".to_string()
     };
+    let q_sz = scaled_f32(13.0, scale);
+    let q_base = q_y + (q_h + fonts.ui_ascent(q_sz)) / 2 - 1;
     let px = canvas.draw_text(
         fonts,
         FontFace::MonoBold,
         &prefix,
-        mx + 22,
-        q_y + 22,
-        12.5,
+        mx + scaled_i32(22, scale),
+        q_base,
+        scaled_f32(12.5, scale),
         palette.beacon_ink,
-        mx + mw - 20,
+        mx + mw - scaled_i32(20, scale),
     );
-    let display_q = if modal.query.is_empty() {
-        "Search @targets  #creds  ?playbooks  /serve  >actions ..."
+    let q_start_x = px + scaled_i32(10, scale);
+    let q_max_x = mx + mw - scaled_i32(24, scale);
+    if modal.query.is_empty() {
+        // Draw caret at start of empty input before placeholder hint
+        canvas.fill_rect(
+            q_start_x,
+            q_y + scaled_i32(7, scale),
+            2,
+            q_h - scaled_i32(14, scale),
+            palette.beacon_ink,
+        );
+        canvas.draw_text(
+            fonts,
+            FontFace::MonoRegular,
+            "Search @targets  #creds  ?playbooks  /serve  >actions ...",
+            q_start_x + 6,
+            q_base,
+            q_sz,
+            palette.fg_dim,
+            q_max_x,
+        );
     } else {
-        modal.query.as_str()
-    };
-    canvas.draw_text(
-        fonts,
-        FontFace::MonoRegular,
-        display_q,
-        px + 10,
-        q_y + 22,
-        13.0,
-        if modal.query.is_empty() {
-            palette.fg_dim
-        } else {
-            palette.fg
-        },
-        mx + mw - 24,
-    );
+        let q_end = canvas.draw_text(
+            fonts,
+            FontFace::MonoRegular,
+            modal.query.as_str(),
+            q_start_x,
+            q_base,
+            q_sz,
+            palette.fg,
+            q_max_x,
+        );
+        canvas.fill_rect(
+            (q_end + 2).min(q_max_x),
+            q_y + scaled_i32(7, scale),
+            2,
+            q_h - scaled_i32(14, scale),
+            palette.beacon_ink,
+        );
+    }
 
     // Mode hint bar
-    let hint_y = my + header_h + 6;
+    let hint_y = my + header_h + scaled_i32(6, scale);
     let hint_str = if modal.active_playbook.is_some() {
         "Enter: insert command (prompts for missing <Placeholders>)   Backspace on empty: back   Esc: close"
     } else {
@@ -1468,47 +1618,54 @@ fn render_palette_modal(
         fonts,
         FontFace::MonoRegular,
         hint_str,
-        mx + 16,
-        hint_y + 13,
-        10.5,
+        mx + scaled_i32(16, scale),
+        hint_y + scaled_i32(13, scale),
+        scaled_f32(10.5, scale),
         palette.fg_dim,
-        mx + mw - 16,
+        mx + mw - scaled_i32(16, scale),
     );
 
     // Results list
-    let list_top = hint_y + 22;
-    let preview_h = 46;
-    let list_bottom = my + mh - preview_h - 10;
-    let row_h = 34;
+    let list_top = hint_y + scaled_i32(22, scale);
+    let preview_h = scaled_i32(46, scale);
+    let list_bottom = my + mh - preview_h - scaled_i32(10, scale);
+    let row_h = scaled_i32(34, scale);
     let max_rows = ((list_bottom - list_top) / row_h).max(1) as usize;
+    let effective_scroll = if modal.selected < modal.scroll {
+        modal.selected
+    } else if modal.selected >= modal.scroll + max_rows {
+        modal.selected + 1 - max_rows
+    } else {
+        modal.scroll
+    };
 
     if modal.items.is_empty() {
         canvas.draw_text(
             fonts,
             FontFace::MonoRegular,
             "[empty] no matching targets, creds, playbooks, or actions",
-            mx + 20,
-            list_top + 26,
-            12.5,
+            mx + scaled_i32(20, scale),
+            list_top + scaled_i32(26, scale),
+            scaled_f32(12.5, scale),
             palette.fg_dim,
-            mx + mw - 20,
+            mx + mw - scaled_i32(20, scale),
         );
     } else {
         for (i, item) in modal
             .items
             .iter()
-            .skip(modal.scroll)
+            .skip(effective_scroll)
             .take(max_rows)
             .enumerate()
         {
-            let abs_idx = modal.scroll + i;
+            let abs_idx = effective_scroll + i;
             let ry = list_top + (i as i32) * row_h;
             let is_sel = abs_idx == modal.selected;
             if is_sel {
                 canvas.fill_rounded_rect(
-                    mx + 12,
+                    mx + scaled_i32(12, scale),
                     ry,
-                    mw - 24,
+                    mw - scaled_i32(24, scale),
                     row_h - 2,
                     4,
                     palette.chrome_surface,
@@ -1527,11 +1684,11 @@ fn render_palette_modal(
                 fonts,
                 FontFace::MonoBold,
                 &item.badge,
-                mx + 20,
-                ry + 14,
-                11.0,
+                mx + scaled_i32(20, scale),
+                ry + scaled_i32(14, scale),
+                scaled_f32(11.0, scale),
                 badge_col,
-                mx + mw - 20,
+                mx + mw - scaled_i32(20, scale),
             );
             canvas.draw_text(
                 fonts,
@@ -1541,50 +1698,51 @@ fn render_palette_modal(
                     FontFace::UiRegular
                 },
                 &item.title,
-                nx + 8,
-                ry + 14,
-                12.5,
+                nx + scaled_i32(8, scale),
+                ry + scaled_i32(14, scale),
+                scaled_f32(12.5, scale),
                 palette.fg,
-                mx + mw - 20,
+                mx + mw - scaled_i32(20, scale),
             );
             canvas.draw_text(
                 fonts,
                 FontFace::MonoRegular,
                 &item.subtitle,
-                mx + 20,
-                ry + 28,
-                10.5,
+                mx + scaled_i32(20, scale),
+                ry + scaled_i32(28, scale),
+                scaled_f32(10.5, scale),
                 palette.fg_dim,
-                mx + mw - 20,
+                mx + mw - scaled_i32(20, scale),
             );
         }
     }
 
     // Bottom preview footer
     let py = my + mh - preview_h - 4;
-    canvas.fill_rect(mx + 12, py, mw - 24, 1, palette.border);
+    canvas.fill_rect(mx + scaled_i32(12, scale), py, mw - scaled_i32(24, scale), 1, palette.border);
     if let Some(sel) = modal.selected_item() {
         canvas.draw_text(
             fonts,
             FontFace::MonoBold,
             "PREVIEW",
-            mx + 16,
-            py + 16,
-            10.0,
+            mx + scaled_i32(16, scale),
+            py + scaled_i32(16, scale),
+            scaled_f32(10.0, scale),
             palette.steel_ink,
-            mx + mw - 16,
+            mx + mw - scaled_i32(16, scale),
         );
         canvas.draw_text(
             fonts,
             FontFace::MonoRegular,
             &sel.preview,
-            mx + 16,
-            py + 34,
-            11.5,
+            mx + scaled_i32(16, scale),
+            py + scaled_i32(34, scale),
+            scaled_f32(11.5, scale),
             palette.fg,
-            mx + mw - 16,
+            mx + mw - scaled_i32(16, scale),
         );
     }
+    max_rows
 }
 
 #[derive(Clone)]
