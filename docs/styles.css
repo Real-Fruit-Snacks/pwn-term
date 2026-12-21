@@ -152,6 +152,12 @@ h1 {
 .section-head { align-items: flex-end; justify-content: space-between; flex-wrap: wrap; }
 .rfs-segmented, .filter { width: min(100%, 19.5rem); }
 .rfs-segmented > button { font: 700 .95rem/1.15 var(--rfs-font-sans); }
+/* Position the cue from the whole track so fractional thirds align in WebKit. */
+.rfs-segmented .rfs-seg-indicator {
+  transform: none;
+  inset-inline-start: calc(3px + (100% - 6px) * var(--rfs-seg-idx, 0) / var(--rfs-seg-count, 3));
+  transition-property: inset-inline-start;
+}
 .intro { color: var(--rfs-mute); margin: .9rem 0 1.65rem; font-size: 1.08rem; max-width: 68ch; text-wrap: pretty; }
 .studio, .downloads article {
   border: 1px solid var(--rfs-line-strong);
