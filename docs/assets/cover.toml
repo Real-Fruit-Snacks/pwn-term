@@ -1,4 +1,4 @@
-# Regenerate with the RFS v3.2.0 cover generator.
+# Regenerate with the RFS v3.3.2 cover generator.
 name = "pwn-term"
 description = "Native terminal with split panes for Windows and Linux"
 

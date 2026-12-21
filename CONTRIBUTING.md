@@ -24,7 +24,7 @@ Edit the 64-unit product mark in `docs/icon.svg` and the large illustration in
 `tools/prompt.svg`. The cover title and description live in `docs/assets/cover.toml`.
 
 To regenerate the native icons, favicons, web illustrations and repository
-covers, use Python 3.11+ with the [RFS v3.2.0 tools](https://github.com/Real-Fruit-Snacks/rfs-brand/tree/v3.2.0/tools)
+covers, use Python 3.11+ with the [RFS v3.3.2 tools](https://github.com/Real-Fruit-Snacks/rfs-brand/tree/v3.3.2/tools)
 with Pillow, fonttools, Brotli and resvg-py installed. From the root of this repository, run
 
 ```sh

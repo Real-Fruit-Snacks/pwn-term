@@ -37,6 +37,8 @@
   --rfs-on-fault-dark: #ffffff;
   --rfs-code-bg-dark: #08080b;
   --rfs-focus-dark: #ff9254;
+  --rfs-selection-dark: #74b8e8;
+  --rfs-on-selection-dark: #050507;
 
   /* Light mode raw palette (Alabaster Day / LX 512) */
   --rfs-bg-light: #f5f7f9;
@@ -61,6 +63,8 @@
   --rfs-on-fault-light: #ffffff;
   --rfs-code-bg-light: #eef2f5;
   --rfs-focus-light: #ad3d0a;
+  --rfs-selection-light: #164669;
+  --rfs-on-selection-light: #ffffff;
 
   /* Resolved tokens — Dark (LX 263 Beacon Horizon) is the default */
   --rfs-bg: var(--rfs-bg-dark);
@@ -85,6 +89,8 @@
   --rfs-on-fault: var(--rfs-on-fault-dark);
   --rfs-code-bg: var(--rfs-code-bg-dark);
   --rfs-focus: var(--rfs-focus-dark);
+  --rfs-selection: var(--rfs-selection-dark);
+  --rfs-on-selection: var(--rfs-on-selection-dark);
 
   /* Typography */
   --rfs-font-display: "Big Shoulders Stencil", "Arial Narrow", sans-serif;
@@ -213,6 +219,8 @@
   --rfs-on-fault: var(--rfs-on-fault-dark);
   --rfs-code-bg: var(--rfs-code-bg-dark);
   --rfs-focus: var(--rfs-focus-dark);
+  --rfs-selection: var(--rfs-selection-dark);
+  --rfs-on-selection: var(--rfs-on-selection-dark);
 }
 
 /* Explicit light mode override via <meta name="color-scheme" content="light"> or data-theme="light" */
@@ -244,6 +252,8 @@
   --rfs-on-fault: var(--rfs-on-fault-light);
   --rfs-code-bg: var(--rfs-code-bg-light);
   --rfs-focus: var(--rfs-focus-light);
+  --rfs-selection: var(--rfs-selection-light);
+  --rfs-on-selection: var(--rfs-on-selection-light);
 }
 
 @media (forced-colors: active) {
@@ -266,6 +276,8 @@
     --rfs-on-fault: HighlightText;
     --rfs-code-bg: Canvas;
     --rfs-focus: Highlight;
+    --rfs-selection: Highlight;
+    --rfs-on-selection: HighlightText;
   }
 }
 

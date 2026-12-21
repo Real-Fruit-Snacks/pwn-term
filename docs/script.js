@@ -54,7 +54,9 @@
         menu.setAttribute("aria-expanded", String(menu.getAttribute("aria-expanded") !== "true"));
     });
     links.addEventListener("click", close);
-    matchMedia("(max-width: 49em)").addEventListener("change", close);
+    new ResizeObserver(() => {
+        if (!menu.getClientRects().length) close();
+    }).observe(menu);
     document.addEventListener("keydown", event => {
         if (event.key === "Escape" && menu.getAttribute("aria-expanded") === "true") {
             close();
@@ -126,28 +128,48 @@
     stack: ["E", "opens a pane below the active one."],
     zoom: ["Z", "zooms the focused pane. Press it again to restore the split."]
   };
+  // All descriptions contribute to sizing. Expose just the selected one.
+  const hint = byId("layout-hint");
+  const variants = Object.entries(shortcuts).map(([name, [key, action]]) => {
+    const line = document.createElement("span");
+    for (const label of ["Ctrl", "Shift", key]) {
+      if (line.childNodes.length) line.append(" + ");
+      const kbd = document.createElement("kbd");
+      kbd.textContent = label;
+      line.append(kbd);
+    }
+    line.append(" ", action);
+    line.dataset.description = name;
+    return line;
+  });
   function selectLayout(layout) {
     terminal.dataset.arrangement = layout;
     for (const choice of layouts) {
       choice.setAttribute("aria-pressed", String(choice.dataset.layout === layout));
     }
-    const [key, action] = shortcuts[layout];
-    const keycap = text => {
-      const kbd = document.createElement("kbd");
-      kbd.textContent = text;
-      return kbd;
-    };
-    byId("layout-hint").replaceChildren(
-      keycap("Ctrl"), " + ", keycap("Shift"), " + ", keycap(key), " ", action
-    );
+    for (const line of variants) {
+      line.setAttribute("aria-hidden", String(line.dataset.description !== layout));
+    }
   }
+  selectLayout(terminal.dataset.arrangement);
+  hint.replaceChildren(...variants);
   for (const button of layouts) {
     button.addEventListener("click", () => selectLayout(button.dataset.layout));
   }
 
   const query = byId("query");
   const clear = byId("clear");
-  const rows = Array.from(byId("results").children);
+  const results = byId("results");
+  const rows = Array.from(results.children);
+  function updateScrollFocus() {
+    for (const panel of [results, ...document.querySelectorAll(".pane")]) {
+      if (panel.scrollHeight > panel.clientHeight + 1) panel.tabIndex = 0;
+      else panel.removeAttribute("tabindex");
+    }
+  }
+  const panelSize = new ResizeObserver(updateScrollFocus);
+  for (const panel of [results, ...document.querySelectorAll(".pane")]) panelSize.observe(panel);
+  document.fonts.ready.then(updateScrollFocus);
   const normalize = text => text.toLowerCase().replaceAll("control", "ctrl").replace(/[+\s]+/g, "");
   function filterShortcuts() {
     const term = normalize(query.value);
@@ -157,9 +179,11 @@
       if (!row.hidden) count++;
     }
     clear.hidden = !query.value;
+    results.scrollTop = 0;
+    updateScrollFocus();
     const label = count === 1 ? "shortcut" : "shortcuts";
     byId("filter-status").textContent = !term ? "" :
-      count ? `[i] ${count} ${label} found` : "No matching shortcuts. Try a key or clear the filter.";
+      count ? `[i] ${count} ${label} found` : "No matches. Clear the filter to see all shortcuts.";
   }
   query.addEventListener("input", filterShortcuts);
   clear.addEventListener("click", () => {

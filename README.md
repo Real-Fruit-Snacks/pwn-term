@@ -3,6 +3,8 @@
 Native terminal with split panes for Windows and Linux
 
 <picture>
+  <source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: light)" srcset="docs/assets/cover-light.png">
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs/assets/cover-dark.png">
   <source media="(prefers-color-scheme: light)" srcset="docs/assets/cover-light.svg">
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/cover-dark.svg">
   <img src="docs/assets/cover-dark.svg" alt="A folded steel prompt and orange cursor reflected in an alpine lake at sunrise">

@@ -1,4 +1,4 @@
-/* RFS Cyclorama Dawn Drop-In Component Kit v3.2.0 (load after rfs.css).
+/* RFS Cyclorama Dawn Drop-In Component Kit v3.3.2 (load after rfs.css).
    Provides reusable buttons, D · Terminal Token badges, underlines, highlights,
    keycaps, callouts, inputs, syntax roles, stroke icons + opt-in icon motion,
    animated hardware controls (checkboxes, switches, jumping radios, faders),
@@ -29,8 +29,9 @@
 }
 
 ::selection {
-  background: color-mix(in oklab, var(--rfs-beacon) 32%, transparent);
-  color: var(--rfs-text);
+  background-color: var(--rfs-selection);
+  color: var(--rfs-on-selection);
+  text-shadow: none;
 }
 
 /* ---- Buttons (zero gradient border bleed) ---- */
@@ -909,6 +910,72 @@ progress.rfs-spinner {
   border-color: color-mix(in oklab, var(--rfs-fault) 48%, var(--rfs-line));
 }
 
+/* Welcome and empty states. Markup and focus stay on an opaque surface.
+   Give the image no alt text when it is decorative. */
+.rfs-welcome {
+  position: relative;
+  container: rfs-welcome / inline-size;
+  isolation: isolate;
+  overflow: clip;
+  background: var(--rfs-rail);
+  color: var(--rfs-text);
+}
+.rfs-welcome-copy {
+  display: grid;
+  align-content: center;
+  justify-items: start;
+  gap: 1rem;
+  min-inline-size: 0;
+  padding: clamp(1.25rem, 4cqi, 3.25rem);
+  overflow-wrap: anywhere;
+}
+.rfs-welcome-copy > :is(h1, h2, h3, h4, p) { margin: 0; }
+.rfs-welcome-copy > p {
+  max-inline-size: 40ch;
+  font: 500 1rem/1.5 var(--rfs-font-sans);
+  color: var(--rfs-mute);
+}
+.rfs-welcome-art {
+  display: block;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 16 / 9;
+  object-fit: cover;
+  object-position: var(--rfs-subject, 56%) center;
+}
+@container rfs-welcome (min-width: 38rem) {
+  .rfs-welcome-copy {
+    box-sizing: border-box;
+    min-height: clamp(17rem, 38cqi, 29rem);
+    width: 48%;
+    padding-inline-end: 1.5rem;
+  }
+  .rfs-welcome-art {
+    position: absolute;
+    inset: 0 0 0 auto;
+    width: 52%;
+    height: 100%;
+    z-index: -1;
+    mask-image: linear-gradient(90deg in oklab, transparent, black 20%);
+  }
+  .rfs-welcome:dir(rtl) .rfs-welcome-art {
+    inset: 0 auto 0 0;
+    mask-image: linear-gradient(270deg in oklab, transparent, black 20%);
+  }
+}
+.rfs-about-art {
+  display: block;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 2.4;
+  max-height: 24dvh;
+  object-fit: cover;
+  object-position: 50% 48%;
+}
+@media (forced-colors: active) {
+  .rfs-welcome-art { mask-image: none; }
+}
+
 /* ---- App-Shell Scroll Layout (scrollbar ALWAYS starts below top header chrome) ---- */
 .rfs-shell {
   position: fixed;
@@ -1105,6 +1172,9 @@ dialog.rfs-dialog.is-destructive .rfs-dialog-bar {
   overflow: visible;
   z-index: var(--rfs-z-toast);
   max-width: min(25rem, calc(100vw - 2rem));
+  max-block-size: calc(100dvh - 2.5rem);
+  overflow-y: auto;
+  overscroll-behavior: contain;
   pointer-events: none;
 }
 
@@ -1137,6 +1207,8 @@ dialog.rfs-dialog.is-destructive .rfs-dialog-bar {
   transition-behavior: allow-discrete;
 }
 
+.rfs-toast > :first-child { min-inline-size: 0; overflow-wrap: anywhere; }
+.rfs-toast > .rfs-toast-close { flex-shrink: 0; }
 .rfs-toast.is-ok {
   --toast-accent: var(--rfs-signal);
   --toast-border: color-mix(in oklab, var(--rfs-signal) 52%, var(--rfs-line));
@@ -2229,9 +2301,22 @@ button.rfs-chip, input.rfs-input, select.rfs-select { min-block-size: 44px; }
   .rfs-tooltip {
     border: 2px solid CanvasText;
   }
+  /* Keep masked ticks distinct from the system canvas in either contrast theme. */
+  input[type="checkbox"]:is(.rfs-check, .rfs-check-shutter):is(:checked, :indeterminate) {
+    forced-color-adjust: none;
+    border-color: CanvasText;
+    background: Canvas;
+  }
+  input[type="checkbox"]:is(.rfs-check, .rfs-check-shutter):disabled { border-color: GrayText; }
+  input[type="checkbox"].rfs-check-shutter::before { background: none; }
   input[type="checkbox"].rfs-check:is(:checked, :indeterminate)::before,
   input[type="checkbox"].rfs-check-shutter:is(:checked, :indeterminate)::after {
-    background-color: HighlightText;
+    forced-color-adjust: none;
+    background-color: CanvasText;
+  }
+  input[type="checkbox"].rfs-check:disabled:is(:checked, :indeterminate)::before,
+  input[type="checkbox"].rfs-check-shutter:disabled:is(:checked, :indeterminate)::after {
+    background-color: GrayText;
   }
   progress.rfs-progress-ring {
     forced-color-adjust: none;
@@ -2242,3 +2327,44 @@ button.rfs-chip, input.rfs-input, select.rfs-select { min-block-size: 44px; }
     --rfs-ring-track: Canvas;
   }
 }
+
+/* Short alternate panels share a grid cell. Keep inactive alternatives out of
+   navigation and paint, but let their natural heights size the shared row. */
+.rfs-panel-stack {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+.rfs-panel-stack > * { grid-area: 1 / 1; min-inline-size: 0; }
+.rfs-panel-stack > [hidden] {
+  display: var(--rfs-panel-display, block) !important;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+/* Long listings keep their own labelled, focusable reading area. */
+.rfs-reading-area {
+  min-inline-size: 0;
+  block-size: var(--rfs-reading-height, clamp(18rem, 54svh, 32rem));
+  overflow: auto;
+  scrollbar-gutter: stable;
+  scroll-padding-block: .75rem;
+}
+.rfs-reading-area:focus-visible {
+  outline: 2px solid var(--rfs-focus);
+  outline-offset: -2px;
+}
+
+/* Frame every label in the same grid cell, even after font substitution. */
+.rfs-label-slot {
+  display: inline-grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: center;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: center;
+}
+.rfs-label-slot > span { grid-area: 1 / 1; }
+.rfs-label-slot > [data-measure] { visibility: hidden; user-select: none; pointer-events: none; }
+.rfs-label-slot > [data-measure]::before { content: attr(data-measure); }

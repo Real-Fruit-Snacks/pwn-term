@@ -1,4 +1,4 @@
-"""Regenerate the native icons, site artwork and repository covers with RFS v3.2.0."""
+"""Regenerate the native icons, site artwork and repository covers with RFS v3.3.2."""
 
 import argparse
 from pathlib import Path
@@ -48,18 +48,23 @@ def artwork(tools):
     # The cover generator nests this 2:1 image in a 528 x 448 panel.
     # Align the prompt's optical center (870, 410) to the panel midpoint.
     for theme in ("dark", "light"):
+        # Keep the geese against the sun and clear of the folded prompt.
+        sky = landscape(theme)
+        if sky.count('<g class="birds"') != 1:
+            raise ValueError("Review the Afterglow flock placement")
+        sky = sky.replace('<g class="birds"', '<g class="birds" transform="translate(-14 87) scale(.77)"')
         art = f"""<svg xmlns="http://www.w3.org/2000/svg" x="-223.2" width="896" height="448" viewBox="0 0 1600 800" role="img" aria-label="A steel prompt and orange cursor reflected in an alpine lake at sunrise">
-<g transform="translate(-8 -31) scale(1.14)">{landscape(theme)}</g>
+<g transform="translate(-8 -31) scale(1.14)">{sky}</g>
 {prompt}</svg>
 """
         (ART / f"prompt-{theme}.svg").write_text(art, encoding="utf-8", newline="\n")
-    # Keep only the adaptive README pair and the social cards in the repository.
+    # The README selects a finished still when the reader requests reduced motion.
     with TemporaryDirectory() as tmp:
         subprocess.run([
             sys.executable, "-B", tools / "make-cover.py", ART / "cover.toml", "--out", tmp,
         ], check=True)
         for theme in ("dark", "light"):
-            for name in (f"cover-{theme}.svg", f"social-{theme}.png"):
+            for name in (f"cover-{theme}.svg", f"cover-{theme}.png", f"social-{theme}.png"):
                 shutil.copyfile(Path(tmp) / name, ART / name)
     print("[ok] Rendered the site, README and social artwork")
 
@@ -67,7 +72,7 @@ def artwork(tools):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--brand", type=Path, default=ROOT.parent / "rfs-brand",
-                        help="Path to the RFS v3.2.0 checkout")
+                        help="Path to the RFS v3.3.2 checkout")
     args = parser.parse_args()
     tools = args.brand.resolve() / "tools"
     for name in ("make-app-icon.py", "make-afterglow.py", "make-cover.py"):
