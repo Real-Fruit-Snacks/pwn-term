@@ -50,13 +50,7 @@ jobs:
           if ! grep -qF "## ${version#v} (" CHANGELOG.md; then
             echo "::error::CHANGELOG.md has no dated section for ${version#v}."; exit 1
           fi
-          # The website links straight to the files of a release.
-          base="https://github.com/Real-Fruit-Snacks/pwn-term/releases/download"
-          for file in "pwn-term-$version-windows-x86_64.zip" "pwn-term-$version-linux-x86_64.tar.gz" "pwn-term-$version-source.zip" SHA256SUMS.txt; do
-            if ! grep -qF "$base/$version/$file" docs/index.html; then
-              echo "::error::docs/index.html has no link to $version/$file."; exit 1
-            fi
-          done
+          bash .github/scripts/check-website.sh "$version" docs/index.html
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
   build-linux:

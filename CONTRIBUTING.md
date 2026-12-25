@@ -34,8 +34,11 @@ Releases always use `--release`. Measure size and speed on that build.
 
 1. Set the version in `Cargo.toml` and run `cargo check` to update `Cargo.lock`.
 2. In `CHANGELOG.md`, turn `## Unreleased` into `## X.Y.Z (YYYY-MM-DD)`. The section becomes the release notes.
-3. Point the download links in `docs/index.html` at the new version.
+3. Move `docs/index.html` to the new version: `softwareVersion` and `downloadUrl` at the top, the links,
+   the "Release" label and the note below the downloads. Read the note again, it describes one release.
+   `bash .github/scripts/check-website.sh vX.Y.Z docs/index.html` lists what is left of an older version.
 4. Run the Release workflow by hand on `main`. It builds the same files and publishes nothing.
+5. Put the sizes of its two archives into `docs/index.html`, next to the download buttons.
 
 The workflow stops if the tag, `Cargo.toml`, the changelog and the website disagree, if the Linux build
 needs a newer glibc than 2.35, or if the Windows build needs the Visual C++ runtime. It also stops at a
