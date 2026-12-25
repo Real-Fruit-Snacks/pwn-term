@@ -6,13 +6,14 @@ Bug reports, focused pull requests, and documentation fixes are welcome.
 
 Requirements:
 
-- Rust `1.88+` (with `clippy`)
-- Linux display/clipboard headers on Ubuntu/Debian/Kali:
-  `libx11-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev`
+- Rust `1.88+` (with `clippy` and `rustfmt`)
+- On Linux, a C compiler for linking. No display or clipboard headers are needed: those libraries
+  are loaded when a window opens.
 
 Run checks locally before opening a pull request:
 
 ```sh
+cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 cargo test --all-targets
 cargo build --release
