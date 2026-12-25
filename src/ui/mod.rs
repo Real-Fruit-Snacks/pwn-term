@@ -127,7 +127,8 @@ struct PwnTermApp {
     last_click: Option<(Instant, u32, u32, u8)>,
     last_hud_tick: Instant,
     clipboard: Option<arboard::Clipboard>,
-    pending_transcripts: Vec<std::thread::JoinHandle<()>>,
+    /// Consoles being closed and transcripts being written. The program ends after them.
+    background_jobs: Vec<std::thread::JoinHandle<()>>,
 }
 
 impl PwnTermApp {
@@ -183,36 +184,69 @@ impl PwnTermApp {
             last_click: None,
             last_hud_tick: Instant::now(),
             clipboard: arboard::Clipboard::new().ok(),
-            pending_transcripts: Vec::new(),
+            background_jobs: Vec::new(),
+        }
+    }
+
+    /// Run `job` off the window's thread. It shows toasts with the function it is given.
+    fn run_in_background(
+        &mut self,
+        name: &str,
+        job: impl FnOnce(&dyn Fn(ToastKind, String)) + Send + 'static,
+    ) {
+        self.background_jobs.retain(|h| !h.is_finished());
+        let proxy = self.proxy.clone();
+        let toast = move |kind, message| {
+            let _ = proxy.send_event(AppEvent::Toast { kind, message });
+        };
+        if let Ok(handle) = std::thread::Builder::new()
+            .name(name.into())
+            .spawn(move || job(&toast))
+        {
+            self.background_jobs.push(handle);
         }
     }
 
     fn spawn_transcript_job(&mut self, job: TranscriptJob) {
-        self.pending_transcripts.retain(|h| !h.is_finished());
-        let proxy = self.proxy.clone();
-        if let Ok(handle) = std::thread::Builder::new()
-            .name("pwn-term-casttext".into())
-            .spawn(move || match job.run() {
-                Ok(txt) => {
-                    let _ = proxy.send_event(AppEvent::Toast {
-                        kind: ToastKind::Ok,
-                        message: format!("transcript saved: {}", short_display_path(&txt)),
-                    });
-                }
-                Err(err) => {
-                    let _ = proxy.send_event(AppEvent::Toast {
-                        kind: ToastKind::Warn,
-                        message: format!("transcript failed: {err}"),
-                    });
-                }
-            })
-        {
-            self.pending_transcripts.push(handle);
-        }
+        self.run_in_background("pwn-term-casttext", |toast| write_transcript(job, toast));
     }
 
-    fn join_pending_transcripts(&mut self) {
-        for handle in self.pending_transcripts.drain(..) {
+    /// Stop a pane's program and finish its recording. On a busy machine Windows can take
+    /// many seconds to end a console, so the window doesn't wait for it.
+    fn shut_down_pane(&mut self, pane: Pane) {
+        // Without a thread the pane is dropped here, which does the same and waits.
+        self.run_in_background("pwn-term-close", move |toast| {
+            let Some((done, job)) = pane.shutdown_and_stop_recording_deferred() else {
+                return;
+            };
+            if let Some(warn) = done.warning {
+                toast(ToastKind::Warn, warn);
+            } else {
+                let txt_note = if done.text_path.is_some() {
+                    " + .txt"
+                } else if job.is_some() {
+                    " (rendering .txt)"
+                } else {
+                    ""
+                };
+                toast(
+                    ToastKind::Ok,
+                    format!(
+                        "saved {}{} ({})",
+                        short_display_path(&done.cast_path),
+                        txt_note,
+                        crate::record::format_duration(done.duration_secs)
+                    ),
+                );
+            }
+            if let Some(job) = job {
+                write_transcript(job, toast);
+            }
+        });
+    }
+
+    fn join_background_jobs(&mut self) {
+        for handle in self.background_jobs.drain(..) {
             let _ = handle.join();
         }
     }
@@ -412,31 +446,7 @@ impl PwnTermApp {
 
     fn close_pane(&mut self, pane_id: u64, event_loop: &ActiveEventLoop) {
         if let Some(pane) = self.panes.remove(&pane_id) {
-            if let Some((done, job)) = pane.shutdown_and_stop_recording_deferred() {
-                if let Some(warn) = done.warning {
-                    self.show_toast(ToastKind::Warn, warn);
-                } else {
-                    let txt_note = if done.text_path.is_some() {
-                        " + .txt"
-                    } else if job.is_some() {
-                        " (rendering .txt)"
-                    } else {
-                        ""
-                    };
-                    self.show_toast(
-                        ToastKind::Ok,
-                        format!(
-                            "saved {}{} ({})",
-                            short_display_path(&done.cast_path),
-                            txt_note,
-                            crate::record::format_duration(done.duration_secs)
-                        ),
-                    );
-                }
-                if let Some(job) = job {
-                    self.spawn_transcript_job(job);
-                }
-            }
+            self.shut_down_pane(pane);
         }
         // Remove pane from whichever tab owns it
         let mut empty_tab: Option<usize> = None;
@@ -463,7 +473,7 @@ impl PwnTermApp {
         if let Some(idx) = empty_tab {
             self.tabs.remove(idx);
             if self.tabs.is_empty() {
-                self.join_pending_transcripts();
+                self.join_background_jobs();
                 event_loop.exit();
                 return;
             }
@@ -1800,7 +1810,7 @@ impl ApplicationHandler<AppEvent> for PwnTermApp {
                 for pane in self.panes.values() {
                     let _ = pane.shutdown_and_stop_recording();
                 }
-                self.join_pending_transcripts();
+                self.join_background_jobs();
                 event_loop.exit();
             }
             WindowEvent::Focused(f) => {
@@ -1882,6 +1892,16 @@ impl ApplicationHandler<AppEvent> for PwnTermApp {
             _ => {}
         }
         self.end_composition_left_behind();
+    }
+}
+
+fn write_transcript(job: TranscriptJob, toast: &dyn Fn(ToastKind, String)) {
+    match job.run() {
+        Ok(txt) => toast(
+            ToastKind::Ok,
+            format!("transcript saved: {}", short_display_path(&txt)),
+        ),
+        Err(err) => toast(ToastKind::Warn, format!("transcript failed: {err}")),
     }
 }
 

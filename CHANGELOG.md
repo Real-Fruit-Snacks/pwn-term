@@ -14,6 +14,7 @@ All notable changes to `pwn-term` are documented in this file.
 - The Windows build no longer needs the Visual C++ Redistributable.
 - Both archives include the licences of the crates and fonts inside pwn-term.
 - A large paste into a program that isn't reading its input no longer freezes the window.
+- Closing a pane no longer freezes the window while Windows ends its console.
 - Watching pwn-broker is much lighter. Playbooks are read again only when they change,
   one helper replaces the `wsl.exe` calls made on every refresh, and Linux no longer
   starts `ip`.

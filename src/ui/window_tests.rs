@@ -2,7 +2,7 @@
 //! On Linux winit's event loop needs a display server, so they run on Windows only.
 
 use std::io::Write;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Mutex, OnceLock};
 use std::thread;
@@ -411,4 +411,65 @@ fn composed_text_does_not_follow_the_keyboard_to_another_input() {
         |f| f.app.open_palette(PaletteCategory::All),
         escape,
     );
+}
+
+/// A program whose console takes its time to end once the program is stopped.
+#[derive(Debug, Clone, Default)]
+struct SlowConsole {
+    stopped: Arc<AtomicBool>,
+    ended: Arc<AtomicBool>,
+}
+
+impl portable_pty::ChildKiller for SlowConsole {
+    fn kill(&mut self) -> std::io::Result<()> {
+        self.stopped.store(true, Ordering::SeqCst);
+        Ok(())
+    }
+
+    fn clone_killer(&self) -> Box<dyn portable_pty::ChildKiller + Send + Sync> {
+        Box::new(self.clone())
+    }
+}
+
+impl SlowConsole {
+    /// Runs in `pane` and ends when told to, or by itself after a few seconds.
+    fn start(pane: &mut Pane) -> (Self, Sender<()>) {
+        let console = Self::default();
+        let ended = Arc::clone(&console.ended);
+        let (end, told_to_end) = mpsc::channel();
+        let reader = thread::spawn(move || {
+            let _ = told_to_end.recv_timeout(Duration::from_secs(5));
+            ended.store(true, Ordering::SeqCst);
+        });
+        pane.set_program(Box::new(console.clone()), reader);
+        (console, end)
+    }
+}
+
+#[test]
+fn closing_a_pane_does_not_wait_for_its_console_but_closing_the_program_does() {
+    in_event_loop(|event_loop, proxy| {
+        let mut f = Fixture::new(event_loop, proxy);
+        let (first, end_first) = SlowConsole::start(f.app.panes.get_mut(&1).unwrap());
+        let (second, end_second) = SlowConsole::start(f.app.panes.get_mut(&2).unwrap());
+
+        f.app.close_pane(1, event_loop);
+        assert!(
+            !first.ended.load(Ordering::SeqCst),
+            "the window waited for the console"
+        );
+        assert_eq!(f.app.focused_pane_id(), Some(2));
+        assert!(!f.app.panes.contains_key(&1));
+
+        thread::spawn(move || {
+            thread::sleep(Duration::from_millis(200));
+            let _ = end_first.send(());
+            let _ = end_second.send(());
+        });
+        f.send(WindowEvent::CloseRequested);
+        for console in [&first, &second] {
+            assert!(console.stopped.load(Ordering::SeqCst), "still running");
+            assert!(console.ended.load(Ordering::SeqCst), "left behind");
+        }
+    });
 }

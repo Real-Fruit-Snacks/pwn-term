@@ -535,6 +535,16 @@ impl Pane {
         pane.input = Some(PtyInput::spawn(id, writer).unwrap());
         pane
     }
+
+    /// Give the pane a program to stop with `killer` and a `reader` that ends with its console.
+    pub(crate) fn set_program(
+        &mut self,
+        killer: Box<dyn ChildKiller + Send + Sync>,
+        reader: JoinHandle<()>,
+    ) {
+        *self.child_killer.lock().unwrap() = Some(killer);
+        *self.reader_thread.lock().unwrap() = Some(reader);
+    }
 }
 
 impl Drop for Pane {
