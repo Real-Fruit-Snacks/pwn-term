@@ -6,7 +6,18 @@ Native cross-platform terminal built for `pwn-broker`, `pwn-playbooks`, `pwn-sho
 
 [Download pwn-term](https://real-fruit-snacks.github.io/pwn-term/#downloads) for
 Windows 11 or Linux on x86-64. Extract the archive and open a shell in the folder
-that contains the executable. Linux requires a graphical desktop.
+that contains the executable. Linux requires a graphical desktop and glibc 2.35
+or newer, as in Ubuntu 22.04 and Debian 12. The v0.1.0 build is an exception: it
+needs glibc 2.43. `ldd --version` prints the version you have. On an older system,
+[build pwn-term yourself](../CONTRIBUTING.md#development-setup).
+
+To check a download, compare it with `SHA256SUMS.txt` from the same release. Releases
+after v0.1.0 also carry a signed record of the workflow run that built them:
+
+```sh
+sha256sum --ignore-missing -c SHA256SUMS.txt
+gh attestation verify pwn-term-*.tar.gz --repo Real-Fruit-Snacks/pwn-term
+```
 
 On Windows, use PowerShell.
 

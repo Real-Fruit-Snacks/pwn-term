@@ -1,4 +1,5 @@
 /target/
+/THIRD-PARTY-LICENSES.txt
 __pycache__/
 *.pyc
 *.tmp

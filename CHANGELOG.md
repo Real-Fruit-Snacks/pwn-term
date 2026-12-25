@@ -9,7 +9,10 @@ All notable changes to `pwn-term` are documented in this file.
 - The status bar shows the palette shortcut that works with either Ctrl+K setting.
 - The project page adds an interactive layout preview, a visible shortcut guide
   and separate downloads for each platform.
+- The Linux build starts on glibc 2.35 and newer, such as Ubuntu 22.04 and Debian 12.
+  The 0.1.0 build needs glibc 2.43, which most systems don't have yet.
 - The Windows build no longer needs the Visual C++ Redistributable.
+- Both archives include the licences of the crates and fonts inside pwn-term.
 - A large paste into a program that isn't reading its input no longer freezes the window.
 - Watching pwn-broker is much lighter. Playbooks are read again only when they change,
   one helper replaces the `wsl.exe` calls made on every refresh, and Linux no longer

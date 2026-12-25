@@ -28,6 +28,19 @@ cargo build --profile fast     # target/fast/pwn-term
 
 Releases always use `--release`. Measure size and speed on that build.
 
+## Releases
+
+`.github/workflows/release.yml` builds and publishes a release when a `v*` tag is pushed. Before tagging:
+
+1. Set the version in `Cargo.toml` and run `cargo check` to update `Cargo.lock`.
+2. In `CHANGELOG.md`, turn `## Unreleased` into `## X.Y.Z (YYYY-MM-DD)`. The section becomes the release notes.
+3. Point the download links in `docs/index.html` at the new version.
+4. Run the Release workflow by hand on `main`. It builds the same files and publishes nothing.
+
+The workflow stops if the tag, `Cargo.toml`, the changelog and the website disagree, if the Linux build
+needs a newer glibc than 2.35, or if the Windows build needs the Visual C++ runtime. It also stops at a
+crate under a licence that `about.toml` doesn't list.
+
 ## Artwork
 
 Edit the 64-unit product mark in `docs/icon.svg` and the large illustration in

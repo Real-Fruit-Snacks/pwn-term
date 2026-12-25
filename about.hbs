@@ -1,0 +1,29 @@
+Third-party licences for pwn-term
+=================================
+
+pwn-term itself is under the MIT licence (see LICENSE). The program also contains
+the Albert Sans, Azeret Mono and Big Shoulders Stencil fonts, under the SIL Open
+Font License (see OFL.txt), and the open-source Rust crates below. Each licence
+text is printed once, after the crates it covers.
+
+The source code of every crate listed here, including the MPL-2.0 ones, is on
+crates.io, under the name and version given below.
+
+Summary
+-------
+{{#each overview}}
+{{{name}}}: {{count}}
+{{/each}}
+
+{{#each licenses}}
+================================================================================
+{{{name}}} ({{{id}}})
+
+Used by:
+{{#each used_by}}
+  {{{crate.name}}} {{{crate.version}}}{{#if crate.repository}}  {{{crate.repository}}}{{/if}}
+{{/each}}
+
+{{{text}}}
+
+{{/each}}

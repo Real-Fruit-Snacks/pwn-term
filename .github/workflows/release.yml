@@ -1,0 +1,187 @@
+name: Release
+
+# Pushing a v* tag builds pwn-term and publishes a release with
+# - the Windows zip and the Linux tar.gz, each with the licences of the crates and fonts inside
+# - the source archive
+# - SHA256SUMS.txt for all three, and a build provenance attestation.
+#
+# Running the workflow by hand builds and packages the same files as workflow
+# artifacts and publishes nothing, so it works as a dry run.
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  # The oldest glibc the Linux build must start on: Ubuntu 22.04. Debian 12 has 2.36.
+  GLIBC: '2.35'
+  # cargo-about writes THIRD-PARTY-LICENSES.txt. The checksum is that of its Linux archive
+  # from github.com/EmbarkStudios/cargo-about/releases.
+  CARGO_ABOUT_VERSION: 0.9.3
+  CARGO_ABOUT_SHA256: 3ad1e94ea1e63d69d1961f4fb15ccbbe9575d906111f96d2cb4dce6df48f71b4
+
+jobs:
+  check:
+    name: Check the version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Compare the tag, Cargo.toml, the changelog and the website
+        id: version
+        run: |
+          version="v$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)"
+          if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" != "$version" ]]; then
+            echo "::error::Tag $GITHUB_REF_NAME doesn't match the version in Cargo.toml, $version."; exit 1
+          fi
+          if ! grep -qF "## ${version#v} (" CHANGELOG.md; then
+            echo "::error::CHANGELOG.md has no dated section for ${version#v}."; exit 1
+          fi
+          # The website links straight to the files of a release.
+          base="https://github.com/Real-Fruit-Snacks/pwn-term/releases/download"
+          for file in "pwn-term-$version-windows-x86_64.zip" "pwn-term-$version-linux-x86_64.tar.gz" "pwn-term-$version-source.zip" SHA256SUMS.txt; do
+            if ! grep -qF "$base/$version/$file" docs/index.html; then
+              echo "::error::docs/index.html has no link to $version/$file."; exit 1
+            fi
+          done
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  build-linux:
+    name: Build (Linux)
+    needs: check
+    runs-on: ubuntu-24.04
+    # A program needs at least the glibc it was linked against, so this is the oldest system it supports.
+    container: ubuntu:22.04
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Install the compiler
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates curl gcc git libc6-dev
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, 2026-12-10
+        with:
+          toolchain: stable
+      - name: Build
+        run: cargo build --release --locked
+      - name: Check which glibc it needs
+        run: bash .github/scripts/check-glibc.sh target/release/pwn-term "$GLIBC"
+      - name: Start it
+        run: target/release/pwn-term --version
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: built-linux
+          if-no-files-found: error
+          path: target/release/pwn-term
+
+  build-windows:
+    name: Build (Windows)
+    needs: check
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, 2026-12-10
+        with:
+          toolchain: stable
+      - name: Build
+        run: cargo build --release --locked
+      - name: Check it needs no Visual C++ runtime
+        run: |
+          if grep -qai 'vcruntime140' target/release/pwn-term.exe; then
+            echo "::error::pwn-term.exe imports VCRUNTIME140.dll. The C runtime should be linked in (.cargo/config.toml)."; exit 1
+          fi
+      - name: Start it
+        run: target/release/pwn-term.exe --version
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: built-windows
+          if-no-files-found: error
+          path: target/release/pwn-term.exe
+
+  package:
+    name: Package
+    needs: [check, build-linux, build-windows]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, 2026-12-10
+        with:
+          toolchain: stable
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: built-*
+          merge-multiple: true
+          path: built
+      - name: Write third-party licences
+        run: |
+          name="cargo-about-$CARGO_ABOUT_VERSION-x86_64-unknown-linux-musl"
+          curl -sSfL --retry 5 -o "$RUNNER_TEMP/about.tar.gz" "https://github.com/EmbarkStudios/cargo-about/releases/download/$CARGO_ABOUT_VERSION/$name.tar.gz"
+          echo "$CARGO_ABOUT_SHA256 *$RUNNER_TEMP/about.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/about.tar.gz" -C "$RUNNER_TEMP"
+          "$RUNNER_TEMP/$name/cargo-about" generate --locked --fail about.hbs -o THIRD-PARTY-LICENSES.txt
+      - name: Build the archives
+        run: bash .github/scripts/package-release.sh "$VERSION" built dist
+      - name: Take the release notes from the changelog
+        run: |
+          awk -v heading="## ${VERSION#v} (" 'index($0, heading) == 1 { on = 1; next } /^## / { on = 0 } on' CHANGELOG.md > notes.md
+          grep -q '[^[:space:]]' notes.md
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-files
+          if-no-files-found: error
+          path: |
+            dist/*
+            notes.md
+
+  release:
+    name: Publish
+    if: github.ref_type == 'tag'
+    needs: package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-files
+      - name: Attest where the files were built
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/*
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh release create "$GITHUB_REF_NAME" --verify-tag --title "pwn-term $GITHUB_REF_NAME" --notes-file notes.md dist/*
