@@ -5,15 +5,16 @@ pub mod model;
 pub mod paths;
 pub mod playbooks;
 pub mod serve;
+#[cfg(target_os = "windows")]
+mod wsl;
 
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, RwLock};
-use std::thread;
-use std::time::Duration;
+use std::sync::{Arc, Mutex, RwLock};
+use std::thread::{self, Thread};
+use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
 
@@ -23,6 +24,7 @@ use crate::broker::model::{
     ServeStatus, TargetInfo, VpnStatus,
 };
 use crate::broker::paths::BrokerPaths;
+use crate::broker::playbooks::PlaybookCache;
 
 /// Background state poller sharing an immutable `Arc<BrokerSnapshot>` with the UI and highlighter.
 pub struct BrokerWatcher {
@@ -31,6 +33,61 @@ pub struct BrokerWatcher {
     stop: Arc<AtomicBool>,
     ipc: Option<IpcEndpoint>,
     allow_wsl_exec: Arc<AtomicBool>,
+    look_again: Arc<AtomicBool>,
+    state: Arc<Mutex<PollState>>,
+    thread: Option<Thread>,
+}
+
+/// What one poll leaves for the next, so an idle watcher neither parses playbooks nor starts
+/// processes.
+#[derive(Default)]
+struct PollState {
+    playbooks: PlaybookCache,
+    #[cfg(target_os = "windows")]
+    wsl: wsl::WslMonitor,
+}
+
+impl PollState {
+    /// Whether the broker's files can be reached: always on a local disk, and for a WSL
+    /// distribution only while it runs.
+    fn broker_reachable(&mut self, paths: &BrokerPaths, allow_wsl_exec: bool) -> bool {
+        let Some(distro) = &paths.wsl_distro else {
+            return true;
+        };
+        #[cfg(target_os = "windows")]
+        {
+            self.wsl.is_running(distro, allow_wsl_exec, Instant::now())
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = allow_wsl_exec;
+            paths::is_wsl_distro_running(distro)
+        }
+    }
+
+    /// Ask about a stopped distribution on the next poll, however long it has been stopped.
+    fn check_wsl_soon(&mut self) {
+        #[cfg(target_os = "windows")]
+        self.wsl.check_soon();
+    }
+
+    fn tunnel(&self, paths: &BrokerPaths, allow_wsl_exec: bool) -> Option<(String, String)> {
+        #[cfg(target_os = "windows")]
+        {
+            let distro = paths.wsl_distro.as_deref()?;
+            self.wsl.tunnel(distro, allow_wsl_exec)
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let _ = (paths, allow_wsl_exec);
+            pick_tunnel(local_ipv4_addresses())
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+        {
+            let _ = (paths, allow_wsl_exec);
+            None
+        }
+    }
 }
 
 impl BrokerWatcher {
@@ -52,15 +109,19 @@ impl BrokerWatcher {
         let snapshot = Arc::new(RwLock::new(Arc::new(BrokerSnapshot::default())));
         let stop = Arc::new(AtomicBool::new(false));
         let allow_flag = Arc::new(AtomicBool::new(allow_wsl_exec));
+        let look_flag = Arc::new(AtomicBool::new(false));
+        let state = Arc::new(Mutex::new(PollState::default()));
 
         let bg_paths = Arc::clone(&shared_paths);
         let bg_snap = Arc::clone(&snapshot);
         let bg_stop = Arc::clone(&stop);
         let bg_ipc = ipc.clone();
         let bg_allow = Arc::clone(&allow_flag);
+        let bg_look = Arc::clone(&look_flag);
+        let bg_state = Arc::clone(&state);
         let interval = Duration::from_millis(poll_ms.clamp(400, 10_000));
 
-        thread::Builder::new()
+        let handle = thread::Builder::new()
             .name("pwn-broker-watch".into())
             .spawn(move || {
                 let mut gen = 0u64;
@@ -69,41 +130,46 @@ impl BrokerWatcher {
                     if bg_stop.load(Ordering::Relaxed) {
                         break;
                     }
-                    let current_paths = {
-                        let need_refresh = !wsl_home_resolved
-                            && bg_paths
-                                .read()
-                                .unwrap()
-                                .wsl_distro
-                                .as_deref()
-                                .is_some_and(paths::is_wsl_distro_running);
-                        if need_refresh {
-                            bg_paths
-                                .write()
-                                .unwrap()
-                                .refresh_wsl_home(wsl_user.as_deref());
-                            wsl_home_resolved = true;
-                        }
-                        bg_paths.read().unwrap().clone()
-                    };
-                    gen += 1;
-                    let next = read_snapshot(
-                        &current_paths,
-                        bg_ipc.as_ref(),
-                        bg_allow.load(Ordering::Relaxed),
-                        gen,
-                    );
+                    let allow_exec = bg_allow.load(Ordering::Relaxed);
+                    let look_again = bg_look.swap(false, Ordering::Relaxed);
                     let changed = {
-                        let guard = bg_snap.read().unwrap();
-                        snapshot_changed(&guard, &next)
+                        // Held until the snapshot is published, so `refresh_now` cannot be
+                        // overwritten by an older read.
+                        let mut state = bg_state.lock().unwrap();
+                        if look_again {
+                            state.check_wsl_soon();
+                        }
+                        let mut current_paths = bg_paths.read().unwrap().clone();
+                        let reachable = state.broker_reachable(&current_paths, allow_exec);
+                        if reachable && !wsl_home_resolved && current_paths.wsl_distro.is_some() {
+                            let mut shared = bg_paths.write().unwrap();
+                            shared.refresh_wsl_home(wsl_user.as_deref());
+                            wsl_home_resolved = true;
+                            current_paths = shared.clone();
+                        }
+                        gen += 1;
+                        let next = read_reachable_snapshot(
+                            &current_paths,
+                            bg_ipc.as_ref(),
+                            allow_exec,
+                            gen,
+                            &mut state,
+                            reachable,
+                            look_again,
+                        );
+                        let changed = snapshot_changed(&bg_snap.read().unwrap(), &next);
+                        if changed {
+                            *bg_snap.write().unwrap() = Arc::new(next);
+                        }
+                        changed
                     };
                     if changed {
-                        *bg_snap.write().unwrap() = Arc::new(next);
                         if let Some(cb) = &on_change {
                             cb();
                         }
                     }
-                    thread::sleep(interval);
+                    // `unpark` ends the wait early.
+                    thread::park_timeout(interval);
                 }
             })
             .ok();
@@ -114,6 +180,9 @@ impl BrokerWatcher {
             stop,
             ipc,
             allow_wsl_exec: allow_flag,
+            look_again: look_flag,
+            state,
+            thread: handle.map(|h| h.thread().clone()),
         }
     }
 
@@ -131,16 +200,35 @@ impl BrokerWatcher {
 
     pub fn enable_wsl_exec(&self) {
         self.allow_wsl_exec.store(true, Ordering::Relaxed);
+        // The pane about to open may start the distribution, so look for it at full speed.
+        self.look_again();
+    }
+
+    /// Poll now on the background thread, looking through the playbook folders too instead of
+    /// waiting for their next regular scan.
+    pub fn look_again(&self) {
+        self.look_again.store(true, Ordering::Relaxed);
+        if let Some(thread) = &self.thread {
+            thread.unpark();
+        }
     }
 
     pub fn refresh_now(&self) -> Arc<BrokerSnapshot> {
+        let mut state = self.state.lock().unwrap();
         let gen = self.snapshot.read().unwrap().generation + 1;
         let current_paths = self.paths();
-        let next = Arc::new(read_snapshot(
+        let allow_exec = self.allow_wsl_exec.load(Ordering::Relaxed);
+        state.playbooks = PlaybookCache::default();
+        state.check_wsl_soon();
+        let reachable = state.broker_reachable(&current_paths, allow_exec);
+        let next = Arc::new(read_reachable_snapshot(
             &current_paths,
             self.ipc.as_ref(),
-            self.allow_wsl_exec.load(Ordering::Relaxed),
+            allow_exec,
             gen,
+            &mut state,
+            reachable,
+            true,
         ));
         *self.snapshot.write().unwrap() = Arc::clone(&next);
         next
@@ -150,6 +238,9 @@ impl BrokerWatcher {
 impl Drop for BrokerWatcher {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
+        if let Some(thread) = &self.thread {
+            thread.unpark();
+        }
     }
 }
 
@@ -187,17 +278,41 @@ pub fn read_snapshot(
     allow_wsl_exec: bool,
     generation: u64,
 ) -> BrokerSnapshot {
+    let mut state = PollState::default();
+    let reachable = match &paths.wsl_distro {
+        // Asked directly: one read is not worth a helper process.
+        Some(distro) => paths::is_wsl_distro_running(distro),
+        None => true,
+    };
+    read_reachable_snapshot(
+        paths,
+        ipc,
+        allow_wsl_exec,
+        generation,
+        &mut state,
+        reachable,
+        true,
+    )
+}
+
+fn read_reachable_snapshot(
+    paths: &BrokerPaths,
+    ipc: Option<&IpcEndpoint>,
+    allow_wsl_exec: bool,
+    generation: u64,
+    state: &mut PollState,
+    reachable: bool,
+    rescan_playbooks: bool,
+) -> BrokerSnapshot {
     // On Windows WSL, never touch \\wsl.localhost\<distro> while the distro is stopped
     // (the Windows 9P redirector blocks or cold-boots WSL).
-    if let Some(distro) = &paths.wsl_distro {
-        if !paths::is_wsl_distro_running(distro) {
-            return BrokerSnapshot {
-                generation,
-                broker_available: false,
-                ipc_connected: ipc.map(|ep| ep.ping()).unwrap_or(false),
-                ..BrokerSnapshot::default()
-            };
-        }
+    if !reachable {
+        return BrokerSnapshot {
+            generation,
+            broker_available: false,
+            ipc_connected: ipc.map(|ep| ep.ping()).unwrap_or(false),
+            ..BrokerSnapshot::default()
+        };
     }
 
     let mut snap = BrokerSnapshot {
@@ -231,13 +346,15 @@ pub fn read_snapshot(
     }
 
     // 2. VPN tunnel & marker.
-    snap.vpn = load_vpn(paths, allow_wsl_exec);
+    snap.vpn = load_vpn(paths, state.tunnel(paths, allow_wsl_exec));
 
     // 3. HTTP file server (`pwn-broker serve`).
     snap.serve = load_serve(paths);
 
     // 4. Installed `pwn-playbooks`.
-    snap.playbooks = playbooks::load_playbooks(paths);
+    snap.playbooks = state
+        .playbooks
+        .load(paths, Instant::now(), rescan_playbooks);
 
     snap
 }
@@ -651,7 +768,7 @@ fn load_serve(paths: &BrokerPaths) -> Option<ServeStatus> {
     })
 }
 
-fn load_vpn(paths: &BrokerPaths, allow_wsl_exec: bool) -> VpnStatus {
+fn load_vpn(paths: &BrokerPaths, tunnel: Option<(String, String)>) -> VpnStatus {
     let mut vpn = VpnStatus::default();
     if let Ok(raw) = fs::read_to_string(paths.run_vpn_marker()) {
         if let Ok(val) = toml::from_str::<toml::Value>(&raw) {
@@ -668,7 +785,7 @@ fn load_vpn(paths: &BrokerPaths, allow_wsl_exec: bool) -> VpnStatus {
         }
     }
 
-    if let Some((iface, addr)) = detect_tunnel_ip(paths, allow_wsl_exec) {
+    if let Some((iface, addr)) = tunnel {
         vpn.running = true;
         vpn.interface = Some(iface);
         vpn.address = Some(addr);
@@ -677,64 +794,63 @@ fn load_vpn(paths: &BrokerPaths, allow_wsl_exec: bool) -> VpnStatus {
     vpn
 }
 
-fn detect_tunnel_ip(paths: &BrokerPaths, allow_wsl_exec: bool) -> Option<(String, String)> {
-    #[cfg(target_os = "linux")]
-    {
-        let _ = (paths, allow_wsl_exec);
-        let out = Command::new("ip")
-            .args(["-j", "-4", "addr", "show"])
-            .output()
-            .ok()?;
-        if !out.status.success() {
-            return None;
+/// This machine's IPv4 addresses with their interface names, in interface order.
+#[cfg(target_os = "linux")]
+fn local_ipv4_addresses() -> Vec<(String, String)> {
+    let mut found = Vec::new();
+    let mut list: *mut libc::ifaddrs = std::ptr::null_mut();
+    // SAFETY: getifaddrs fills `list` with a linked list that stays valid until the
+    // freeifaddrs below. `ifa_addr` may be null, and is read as sockaddr_in only when its
+    // family says it is one.
+    unsafe {
+        if libc::getifaddrs(&mut list) != 0 {
+            return found;
         }
-        parse_ip_json_tunnel(&String::from_utf8_lossy(&out.stdout))
-    }
-
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        if !allow_wsl_exec {
-            return None;
+        let mut next = list;
+        while let Some(item) = next.as_ref() {
+            next = item.ifa_next;
+            if item.ifa_addr.is_null()
+                || i32::from((*item.ifa_addr).sa_family) != libc::AF_INET
+                || item.ifa_name.is_null()
+            {
+                continue;
+            }
+            let name = std::ffi::CStr::from_ptr(item.ifa_name).to_string_lossy();
+            let addr = std::ptr::read_unaligned(item.ifa_addr.cast::<libc::sockaddr_in>());
+            let ip = std::net::Ipv4Addr::from(u32::from_be(addr.sin_addr.s_addr));
+            found.push((name.into_owned(), ip.to_string()));
         }
-        let distro = paths.wsl_distro.as_deref()?;
-        let out = Command::new("wsl.exe")
-            .args(["-d", distro, "--", "ip", "-j", "-4", "addr", "show"])
-            .creation_flags(CREATE_NO_WINDOW)
-            .output()
-            .ok()?;
-        if !out.status.success() {
-            return None;
-        }
-        parse_ip_json_tunnel(&String::from_utf8_lossy(&out.stdout))
+        libc::freeifaddrs(list);
     }
-
-    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
-    {
-        let _ = (paths, allow_wsl_exec);
-        None
-    }
+    found
 }
 
+/// The first address on a VPN interface.
+fn pick_tunnel(addresses: Vec<(String, String)>) -> Option<(String, String)> {
+    addresses.into_iter().find(|(name, _)| {
+        ["tun", "wg", "tap"]
+            .iter()
+            .any(|kind| name.starts_with(kind))
+    })
+}
+
+/// The first VPN address in `ip -j -4 addr show` output.
+#[cfg(any(target_os = "windows", test))]
 fn parse_ip_json_tunnel(json_text: &str) -> Option<(String, String)> {
-    let arr: Vec<serde_json::Value> = serde_json::from_str(json_text).ok()?;
-    for iface in arr {
+    let interfaces: Vec<serde_json::Value> = serde_json::from_str(json_text).ok()?;
+    let mut addresses = Vec::new();
+    for iface in &interfaces {
         let name = iface.get("ifname").and_then(|v| v.as_str()).unwrap_or("");
-        if !(name.starts_with("tun") || name.starts_with("wg") || name.starts_with("tap")) {
-            continue;
-        }
-        if let Some(addrs) = iface.get("addr_info").and_then(|v| v.as_array()) {
-            for info in addrs {
-                if info.get("family").and_then(|v| v.as_str()) == Some("inet") {
-                    if let Some(local) = info.get("local").and_then(|v| v.as_str()) {
-                        return Some((name.to_string(), local.to_string()));
-                    }
+        let infos = iface.get("addr_info").and_then(|v| v.as_array());
+        for info in infos.into_iter().flatten() {
+            if info.get("family").and_then(|v| v.as_str()) == Some("inet") {
+                if let Some(local) = info.get("local").and_then(|v| v.as_str()) {
+                    addresses.push((name.to_string(), local.to_string()));
                 }
             }
         }
     }
-    None
+    pick_tunnel(addresses)
 }
 
 fn str_list(val: Option<&toml::Value>) -> Vec<String> {
@@ -762,6 +878,7 @@ pub fn pid_alive_local(pid: u32) -> bool {
         if pid == 0 || pid > i32::MAX as u32 {
             return false;
         }
+        // SAFETY: signal 0 sends nothing; kill only reports whether the process exists.
         let res = unsafe { libc::kill(pid as libc::pid_t, 0) };
         if res == 0 {
             return true;
@@ -782,6 +899,25 @@ pub fn pid_alive_local(pid: u32) -> bool {
 mod tests {
     use super::*;
     use tempfile::TempDir;
+
+    #[test]
+    fn finds_the_vpn_address_in_ip_output() {
+        let json = r#"[{"ifname":"lo","addr_info":[{"family":"inet","local":"127.0.0.1"}]},{},
+            {"ifname":"eth0","addr_info":[{"family":"inet","local":"172.20.1.2"}]},
+            {"ifname":"tun0","addr_info":[{"family":"inet","local":"10.10.14.7"}]}]"#;
+        assert_eq!(
+            parse_ip_json_tunnel(json),
+            Some(("tun0".into(), "10.10.14.7".into()))
+        );
+        assert_eq!(parse_ip_json_tunnel("[]"), None);
+        assert_eq!(parse_ip_json_tunnel("not json"), None);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn reads_interface_addresses_without_a_process() {
+        assert!(local_ipv4_addresses().contains(&("lo".to_string(), "127.0.0.1".to_string())));
+    }
 
     #[test]
     fn reads_full_pwn_broker_fixture() {

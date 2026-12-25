@@ -564,6 +564,8 @@ impl PwnTermApp {
     }
 
     fn open_palette(&mut self, cat: PaletteCategory) {
+        // Playbooks edited since the last scan show up as soon as the search is typed.
+        self.broker.look_again();
         let snap = self.broker.snapshot();
         let pane_target = self
             .active_pane()

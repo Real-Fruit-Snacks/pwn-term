@@ -6,7 +6,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
+use std::time::{Duration, Instant, SystemTime};
 
 use regex::Regex;
 
@@ -22,6 +23,16 @@ const FIELD_GAP: &str = "   ";
 const MAX_PLAYBOOK_DEPTH: usize = 8;
 const MAX_PLAYBOOK_FILES: usize = 2048;
 const MAX_PLAYBOOK_DIRS: usize = 512;
+
+/// How long a [`PlaybookCache`] goes between looking through the playbook folders.
+pub const PLAYBOOK_RESCAN: Duration = Duration::from_secs(60);
+
+/// What says a file has not changed since it was read.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct FileStamp {
+    modified: SystemTime,
+    len: u64,
+}
 
 #[derive(Default)]
 struct ScanBudget {
@@ -63,9 +74,119 @@ fn resolve_playbook_root(paths: &BrokerPaths, raw: &str) -> Option<PathBuf> {
     }
 }
 
-/// Discover all installed playbooks from `pwn-broker`'s `/opt/pwn-broker/run/notes`
-/// file or directly from `/opt/pwn-broker/tools/`.
-pub fn load_playbooks(paths: &BrokerPaths) -> Vec<PlaybookEntry> {
+/// Read all installed playbooks once.
+pub fn load_playbooks(paths: &BrokerPaths) -> Arc<Vec<PlaybookEntry>> {
+    PlaybookCache::default().load(paths, Instant::now(), true)
+}
+
+/// Installed playbooks kept between polls, so a poll normally reads one small file instead of
+/// parsing every playbook again.
+#[derive(Default)]
+pub struct PlaybookCache {
+    roots: Vec<(String, PathBuf)>,
+    /// Every file of the last scan in order; `None` when it could not be read.
+    files: Vec<(PathBuf, Option<FileStamp>)>,
+    entries: Arc<Vec<PlaybookEntry>>,
+    scanned_at: Option<Instant>,
+    #[cfg(test)]
+    parsed: usize,
+}
+
+impl PlaybookCache {
+    /// The installed playbooks. The folders are looked through again when pwn-broker names
+    /// other ones, after [`PLAYBOOK_RESCAN`], or when `rescan` is set, and only files whose
+    /// time or size changed are read.
+    pub fn load(
+        &mut self,
+        paths: &BrokerPaths,
+        now: Instant,
+        rescan: bool,
+    ) -> Arc<Vec<PlaybookEntry>> {
+        let roots = find_playbook_roots(paths);
+        if roots != self.roots {
+            *self = Self {
+                roots,
+                ..Self::default()
+            };
+        } else if !rescan
+            && self
+                .scanned_at
+                .is_some_and(|at| now.saturating_duration_since(at) < PLAYBOOK_RESCAN)
+        {
+            return Arc::clone(&self.entries);
+        }
+        self.scanned_at = Some(now);
+        self.scan();
+        Arc::clone(&self.entries)
+    }
+
+    fn scan(&mut self) {
+        let mut found: Vec<(usize, PathBuf, Option<FileStamp>)> = Vec::new();
+        let mut seen = BTreeSet::new();
+        let mut budget = ScanBudget::default();
+        for (index, (_, root)) in self.roots.iter().enumerate() {
+            if budget.files >= MAX_PLAYBOOK_FILES || budget.dirs >= MAX_PLAYBOOK_DIRS {
+                break;
+            }
+            let mut files = Vec::new();
+            collect_markdown(root, 0, &mut budget, &mut files);
+            for (file, stamp) in files {
+                if seen.insert(file.clone()) {
+                    found.push((index, file, stamp));
+                }
+            }
+        }
+
+        let unchanged = found.len() == self.files.len()
+            && found
+                .iter()
+                .zip(&self.files)
+                .all(|((_, file, stamp), (old_file, old_stamp))| {
+                    stamp.is_some() && stamp == old_stamp && file == old_file
+                });
+        if unchanged {
+            return;
+        }
+
+        let old_stamps: BTreeMap<&Path, FileStamp> = self
+            .files
+            .iter()
+            .filter_map(|(file, stamp)| Some((file.as_path(), (*stamp)?)))
+            .collect();
+        let old_entries: BTreeMap<&Path, &PlaybookEntry> = self
+            .entries
+            .iter()
+            .map(|entry| (entry.file_host.as_path(), entry))
+            .collect();
+
+        let mut entries = Vec::with_capacity(found.len());
+        let mut files = Vec::with_capacity(found.len());
+        for (index, file, stamp) in found {
+            let same = stamp.is_some() && old_stamps.get(file.as_path()).copied() == stamp;
+            let kept = old_entries.get(file.as_path()).filter(|_| same);
+            let entry = if let Some(entry) = kept {
+                Some((*entry).clone())
+            } else {
+                #[cfg(test)]
+                {
+                    self.parsed += 1;
+                }
+                let (pkg, root) = &self.roots[index];
+                parse_playbook_file(root, &file, pkg)
+            };
+            // A file that could not be read is tried again on the next scan.
+            files.push((file, stamp.filter(|_| entry.is_some())));
+            entries.extend(entry);
+        }
+        entries.sort_by(|a, b| a.rel.cmp(&b.rel).then_with(|| a.package.cmp(&b.package)));
+        self.files = files;
+        self.entries = Arc::new(entries);
+    }
+}
+
+/// Find the playbook folders from `pwn-broker`'s `/opt/pwn-broker/run/notes` file or directly
+/// from `/opt/pwn-broker/tools/`.
+fn find_playbook_roots(paths: &BrokerPaths) -> Vec<(String, PathBuf)> {
     let mut roots: Vec<(String, PathBuf)> = Vec::new();
 
     // Primary source: `/opt/pwn-broker/run/notes` written by `pwn-broker` when a box opens.
@@ -113,31 +234,15 @@ pub fn load_playbooks(paths: &BrokerPaths) -> Vec<PlaybookEntry> {
             roots.push(("playbooks".to_string(), direct));
         }
     }
-
-    let mut out = Vec::new();
-    let mut seen = BTreeSet::new();
-    let mut budget = ScanBudget::default();
-    for (pkg, root) in roots {
-        if budget.files >= MAX_PLAYBOOK_FILES || budget.dirs >= MAX_PLAYBOOK_DIRS {
-            break;
-        }
-        let mut files = Vec::new();
-        collect_markdown(&root, 0, &mut budget, &mut files);
-        for file in files {
-            if !seen.insert(file.clone()) {
-                continue;
-            }
-            if let Some(entry) = parse_playbook_file(&root, &file, &pkg) {
-                out.push(entry);
-            }
-        }
-    }
-
-    out.sort_by(|a, b| a.rel.cmp(&b.rel).then_with(|| a.package.cmp(&b.package)));
-    out
+    roots
 }
 
-fn collect_markdown(dir: &Path, depth: usize, budget: &mut ScanBudget, out: &mut Vec<PathBuf>) {
+fn collect_markdown(
+    dir: &Path,
+    depth: usize,
+    budget: &mut ScanBudget,
+    out: &mut Vec<(PathBuf, Option<FileStamp>)>,
+) {
     if depth > MAX_PLAYBOOK_DEPTH
         || budget.files >= MAX_PLAYBOOK_FILES
         || budget.dirs >= MAX_PLAYBOOK_DIRS
@@ -165,7 +270,13 @@ fn collect_markdown(dir: &Path, depth: usize, budget: &mut ScanBudget, out: &mut
             collect_markdown(&path, depth + 1, budget, out);
         } else if ft.is_file() && path.extension().and_then(|e| e.to_str()) == Some("md") {
             budget.files += 1;
-            out.push(path);
+            let stamp = entry.metadata().ok().and_then(|meta| {
+                Some(FileStamp {
+                    modified: meta.modified().ok()?,
+                    len: meta.len(),
+                })
+            });
+            out.push((path, stamp));
         }
     }
 }
@@ -569,6 +680,90 @@ pub fn fill_placeholders(template: &str, vars: &BTreeMap<String, String>) -> (St
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A broker folder with `count` playbooks and the paths that point at it.
+    fn playbook_folder(count: usize) -> (tempfile::TempDir, BrokerPaths, PathBuf) {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let root = tmp.path().join("tools").join("playbooks");
+        fs::create_dir_all(&root).unwrap();
+        for n in 0..count {
+            fs::write(
+                root.join(format!("{n:03}.md")),
+                "```sh\nnmap <TargetIP>\n```\n",
+            )
+            .unwrap();
+        }
+        let posix = tmp.path().to_string_lossy().replace('\\', "/");
+        let paths = BrokerPaths {
+            opt: tmp.path().to_path_buf(),
+            home: tmp.path().join("home"),
+            wsl_distro: None,
+            opt_posix: posix.clone(),
+            home_posix: format!("{posix}/home"),
+        };
+        (tmp, paths, root)
+    }
+
+    #[test]
+    fn cache_parses_each_playbook_once_until_it_changes() {
+        let (_tmp, paths, root) = playbook_folder(20);
+        let mut cache = PlaybookCache::default();
+        let start = Instant::now();
+        let first = cache.load(&paths, start, false);
+        assert_eq!((first.len(), cache.parsed), (20, 20));
+
+        // An hour of polls every 1.5 s: the same list, nothing parsed again.
+        for poll in 0..2400u32 {
+            let again = cache.load(&paths, start + Duration::from_millis(1500) * poll, false);
+            assert!(Arc::ptr_eq(&first, &again));
+        }
+        assert_eq!(cache.parsed, 20);
+
+        // One edited, one added, one removed: only the first two are read.
+        fs::write(
+            root.join("003.md"),
+            "```sh\ncurl http://<TargetIP>/new\n```\n",
+        )
+        .unwrap();
+        fs::write(root.join("new.md"), "```sh\nwhoami\n```\n").unwrap();
+        fs::remove_file(root.join("007.md")).unwrap();
+        let later = start + Duration::from_secs(3600) + PLAYBOOK_RESCAN;
+        let changed = cache.load(&paths, later, false);
+        assert_eq!((changed.len(), cache.parsed), (20, 22));
+        let edited = changed.iter().find(|p| p.rel == "003").unwrap();
+        assert!(edited.commands[0].command.ends_with("/new"));
+        assert!(changed.iter().any(|p| p.rel == "new"));
+        assert!(!changed.iter().any(|p| p.rel == "007"));
+    }
+
+    #[test]
+    fn cache_rescans_on_request_and_when_the_folders_change() {
+        let (_tmp, paths, root) = playbook_folder(2);
+        let mut cache = PlaybookCache::default();
+        let now = Instant::now();
+        assert_eq!(cache.load(&paths, now, false).len(), 2);
+
+        fs::write(root.join("extra.md"), "```sh\nid\n```\n").unwrap();
+        assert_eq!(cache.load(&paths, now, false).len(), 2);
+        assert_eq!(cache.load(&paths, now, true).len(), 3);
+
+        // Opening a box names other folders: they show up at once.
+        let other = paths.opt.join("tools").join("other").join("notes");
+        fs::create_dir_all(&other).unwrap();
+        fs::write(other.join("only.md"), "```sh\nls\n```\n").unwrap();
+        fs::create_dir_all(paths.run()).unwrap();
+        fs::write(
+            paths.run_notes(),
+            format!("{}\n", other.to_string_lossy().replace('\\', "/")),
+        )
+        .unwrap();
+        let switched = cache.load(&paths, now, false);
+        assert_eq!(switched.len(), 1);
+        assert_eq!(
+            (switched[0].rel.as_str(), switched[0].package.as_str()),
+            ("only", "other")
+        );
+    }
 
     #[test]
     fn parses_pwn_playbook_envelope_and_fills_vars() {

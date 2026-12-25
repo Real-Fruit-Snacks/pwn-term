@@ -506,7 +506,7 @@ impl CommandPalette {
 
         // 3. Playbooks (`?`)
         if matches!(cat, PaletteCategory::All | PaletteCategory::Playbooks) {
-            for pb in &snapshot.playbooks {
+            for pb in snapshot.playbooks.iter() {
                 let hay = format!("{} {} {}", pb.rel, pb.title, pb.name);
                 if let Some(score) = fuzzy_score(&hay, &needle_lower) {
                     all.push(PaletteItem {

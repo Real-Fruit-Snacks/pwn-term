@@ -852,6 +852,34 @@ fn broker_watcher_detects_in_place_target_ip_update() {
 }
 
 #[test]
+fn broker_watcher_rescans_playbooks_when_asked() {
+    let (_tmp, paths) = build_fixture();
+    let watcher = BrokerWatcher::start(paths.clone(), 10_000, None, false, None, None);
+    let wait_for = |count: usize| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while watcher.snapshot().playbooks.len() != count {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "still {} playbooks, expected {count}",
+                watcher.snapshot().playbooks.len()
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    };
+    wait_for(1);
+
+    // The regular poll is ten seconds away; opening the palette must not wait for it.
+    let folder = paths.opt.join("tools").join("playbooks").join("02-enum");
+    fs::write(
+        folder.join("ldap.md"),
+        "```sh\nldapsearch -H <TargetIP>\n```\n",
+    )
+    .unwrap();
+    watcher.look_again();
+    wait_for(2);
+}
+
+#[test]
 fn renderer_preserves_combining_marks_and_highlights_ipv6_and_adjacent_ipv4() {
     // 1. Combining acute accent (`e` + U+0301) must render visibly distinct from bare `e`.
     let w = 240u32;
@@ -1779,9 +1807,8 @@ fn ui_responsive_tabs_inverse_contrast_secret_masking_and_day_cli() {
         works_on: vec![],
         note: String::new(),
     });
-    revealed_snap
-        .playbooks
-        .push(pwn_term::broker::model::PlaybookEntry {
+    std::sync::Arc::make_mut(&mut revealed_snap.playbooks).push(
+        pwn_term::broker::model::PlaybookEntry {
             name: "demo".into(),
             rel: "demo.md".into(),
             title: "Demo".into(),
@@ -1793,7 +1820,8 @@ fn ui_responsive_tabs_inverse_contrast_secret_masking_and_day_cli() {
                 section: "Auth".into(),
                 command: "tool -p '<Pass>' -t '<Token>'".into(),
             }],
-        });
+        },
+    );
     let mut rev_pal = CommandPalette {
         open: true,
         active_playbook: Some("demo.md".into()),

@@ -316,7 +316,7 @@ fn run_subcommand(
             } else if snap.playbooks.is_empty() {
                 console.empty("0 playbooks installed — run `tool install playbooks` in pwn-broker");
             } else {
-                for p in &snap.playbooks {
+                for p in snap.playbooks.iter() {
                     println!("{:<28}  {}", p.rel, p.title);
                 }
             }

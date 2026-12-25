@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -281,7 +282,8 @@ pub struct BrokerSnapshot {
     pub serve: Option<ServeStatus>,
     pub scans: Vec<ScanStatus>,
     pub recordings: Vec<RecordingMarker>,
-    pub playbooks: Vec<PlaybookEntry>,
+    /// Shared with the watcher, which keeps the same list until a playbook changes.
+    pub playbooks: Arc<Vec<PlaybookEntry>>,
     pub active_tool_count: usize,
     pub last_error: Option<String>,
 }
