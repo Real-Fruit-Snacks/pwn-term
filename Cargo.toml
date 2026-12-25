@@ -54,3 +54,12 @@ lto = "thin"
 codegen-units = 1
 panic = "abort"
 strip = true
+
+# Optimized local builds: `cargo build --profile fast`. It skips cross-crate LTO and
+# rebuilds incrementally, so a change links much sooner than with `--release`.
+# Releases are built with the release profile above.
+[profile.fast]
+inherits = "release"
+lto = false
+codegen-units = 16
+incremental = true

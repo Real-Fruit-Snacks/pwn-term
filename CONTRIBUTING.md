@@ -18,6 +18,15 @@ cargo test --all-targets
 cargo build --release
 ```
 
+For an optimized build while you work, use the `fast` profile. It skips cross-crate LTO and rebuilds
+incrementally, so it takes about a quarter of the time of `--release` after an edit:
+
+```sh
+cargo build --profile fast     # target/fast/pwn-term
+```
+
+Releases always use `--release`. Measure size and speed on that build.
+
 ## Artwork
 
 Edit the 64-unit product mark in `docs/icon.svg` and the large illustration in
