@@ -18,7 +18,8 @@ All notable changes to `pwn-term` are documented in this file.
   one helper replaces the `wsl.exe` calls made on every refresh, and Linux no longer
   starts `ip`.
 - Input methods work: Japanese, Chinese, Korean and other composed text can be typed in
-  the terminal, the search bar and the palette.
+  the terminal, the search bar and the palette. Text that isn't finished when its prompt
+  closes, or when another tab, pane or window gets the keyboard, is thrown away.
 
 ## 0.1.0 (2026-12-18)
 

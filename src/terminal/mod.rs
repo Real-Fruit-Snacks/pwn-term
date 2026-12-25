@@ -522,6 +522,21 @@ impl Pane {
     }
 }
 
+/// For the tests in `ui::window_tests`.
+#[cfg(all(test, windows))]
+impl Pane {
+    /// A pane without a program. `writer` gets what is typed into it.
+    pub(crate) fn headless_with_writer(id: u64, writer: Box<dyn std::io::Write + Send>) -> Self {
+        let backend = SessionBackend::Local {
+            shell: None,
+            cwd: None,
+        };
+        let mut pane = Self::new_headless(id, backend, None, 80, 24, b"");
+        pane.input = Some(PtyInput::spawn(id, writer).unwrap());
+        pane
+    }
+}
+
 impl Drop for Pane {
     fn drop(&mut self) {
         let _ = self.shutdown_and_stop_recording();

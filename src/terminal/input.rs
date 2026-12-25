@@ -2,10 +2,26 @@
 
 use alacritty_terminal::term::TermMode;
 use winit::event::KeyEvent;
-use winit::keyboard::{Key, ModifiersState, NamedKey};
+use winit::keyboard::{Key, ModifiersState, NamedKey, SmolStr};
 
-/// Encode a `winit::event::KeyEvent` into bytes to send to the PTY.
-pub fn encode_key(event: &KeyEvent, mods: ModifiersState, mode: TermMode) -> Option<Vec<u8>> {
+/// The parts of a `winit::event::KeyEvent` that matter here. Only winit can make a whole one.
+#[derive(Debug, Clone)]
+pub struct KeyPress {
+    pub logical_key: Key,
+    pub text: Option<SmolStr>,
+}
+
+impl From<KeyEvent> for KeyPress {
+    fn from(event: KeyEvent) -> Self {
+        Self {
+            logical_key: event.logical_key,
+            text: event.text,
+        }
+    }
+}
+
+/// Encode a pressed key into bytes to send to the PTY.
+pub fn encode_key(event: &KeyPress, mods: ModifiersState, mode: TermMode) -> Option<Vec<u8>> {
     let ctrl = mods.control_key();
     let alt = mods.alt_key();
     let shift = mods.shift_key();

@@ -2,10 +2,13 @@
 //! mouse text selection, Ctrl+Click highlighted token copy, split panes, recording, and palette.
 
 pub mod canvas;
+mod composition;
 pub mod font;
 pub mod icons;
 pub mod palette;
 pub mod renderer;
+#[cfg(all(test, windows))]
+mod window_tests;
 
 use std::collections::HashMap;
 use std::num::NonZeroU32;
@@ -17,7 +20,7 @@ use alacritty_terminal::selection::SelectionType;
 use softbuffer::{Context as SoftContext, Surface};
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
-use winit::event::{ElementState, Ime, KeyEvent, MouseButton, MouseScrollDelta, WindowEvent};
+use winit::event::{ElementState, Ime, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::{ImePurpose, Window, WindowAttributes, WindowId};
@@ -30,10 +33,11 @@ use crate::highlight::rules::RuleKind;
 use crate::highlight::SemanticHighlighter;
 use crate::record::{short_display_path, TranscriptJob};
 use crate::terminal::backend::SessionBackend;
-use crate::terminal::input;
+use crate::terminal::input::{self, KeyPress};
 use crate::terminal::layout::{focus_neighbor, Rect, SplitDir, Tab};
 use crate::terminal::{Pane, WakeCallback};
 use crate::theme::{Palette, ThemeKind};
+use crate::ui::composition::{Composition, KeyboardInput};
 use crate::ui::font::{CellMetrics, FontAtlas};
 use crate::ui::palette::{CommandPalette, PaletteAction, PaletteCategory, PlaceholderPrompt};
 use crate::ui::renderer::{
@@ -111,8 +115,9 @@ struct PwnTermApp {
     search: SearchState,
     toast: Option<Toast>,
     hit_map: FrameHitMap,
-    /// Text an input method is composing, and the caret's byte offset in it.
-    preedit: Option<(String, Option<usize>)>,
+    composition: Composition,
+    /// When to turn the input method on again, while it is off to end a composition.
+    ime_back_at: Option<Instant>,
     /// Where the input method was last told to put its candidate window.
     ime_area: Option<Rect>,
 
@@ -169,7 +174,8 @@ impl PwnTermApp {
             search: SearchState::default(),
             toast: None,
             hit_map: FrameHitMap::default(),
-            preedit: None,
+            composition: Composition::default(),
+            ime_back_at: None,
             ime_area: None,
             modifiers: ModifiersState::empty(),
             mouse_pos: (0.0, 0.0),
@@ -779,10 +785,7 @@ impl PwnTermApp {
         );
     }
 
-    fn handle_key(&mut self, event: KeyEvent, event_loop: &ActiveEventLoop) {
-        if event.state != ElementState::Pressed {
-            return;
-        }
+    fn handle_key(&mut self, event: KeyPress, event_loop: &ActiveEventLoop) {
         // The input method took this key and sends the text it makes from it.
         if event.logical_key == Key::Named(NamedKey::Process) {
             return;
@@ -1031,18 +1034,58 @@ impl PwnTermApp {
     }
 
     fn handle_ime(&mut self, event: Ime) {
-        match event {
-            Ime::Enabled => self.ime_area = None,
-            Ime::Preedit(text, caret) => {
-                self.preedit = (!text.is_empty()).then(|| (text, caret.map(|(start, _)| start)));
-            }
-            Ime::Commit(text) => {
-                self.preedit = None;
-                self.insert_composed_text(&text);
-            }
-            Ime::Disabled => self.preedit = None,
+        self.end_composition_left_behind();
+        if self.ime_back_at.is_some() {
+            return;
+        }
+        if event == Ime::Enabled {
+            self.ime_area = None;
+        }
+        if let Some(text) = self.composition.handle(event) {
+            self.insert_composed_text(&text);
         }
         self.request_redraw();
+    }
+
+    /// The input that has the keyboard, in the order in which `handle_key` offers them a key.
+    fn keyboard_input(&self) -> KeyboardInput {
+        if !self.window_focused {
+            KeyboardInput::None
+        } else if let Some(prompt) = &self.command_palette.placeholder_prompt {
+            KeyboardInput::Prompt {
+                index: prompt.index,
+                secret: prompt.is_current_secret(),
+            }
+        } else if self.command_palette.open {
+            KeyboardInput::Palette
+        } else if self.search.open {
+            KeyboardInput::Search
+        } else {
+            self.focused_pane_id()
+                .map_or(KeyboardInput::None, KeyboardInput::Pane)
+        }
+    }
+
+    /// Throw away text that was being composed in an input that lost the keyboard since the
+    /// last event, whatever the reason: a closed prompt, another tab or pane, another window.
+    fn end_composition_left_behind(&mut self) {
+        if !self.composition.move_to(self.keyboard_input()) {
+            return;
+        }
+        if let Some(window) = &self.window {
+            self.ime_back_at = cancel_composition(window).map(|pause| Instant::now() + pause);
+        }
+        self.request_redraw();
+    }
+
+    /// The text being composed and the caret in it, as they are drawn.
+    fn shown_preedit(&self) -> Option<(String, Option<usize>)> {
+        let (text, caret) = self.composition.text_in(self.keyboard_input())?;
+        // A composed secret is hidden like a typed one.
+        if self.command_palette.open && self.command_palette.masks_typing() {
+            return Some(("•".repeat(text.chars().count()), None));
+        }
+        Some((text.to_string(), caret))
     }
 
     /// Put finished input method text where typed keys would go.
@@ -1086,7 +1129,7 @@ impl PwnTermApp {
         }
     }
 
-    fn handle_palette_key(&mut self, event: &KeyEvent) {
+    fn handle_palette_key(&mut self, event: &KeyPress) {
         // Inline placeholder editor mode
         if self.command_palette.placeholder_prompt.is_some() {
             match &event.logical_key {
@@ -1187,7 +1230,7 @@ impl PwnTermApp {
         self.request_redraw();
     }
 
-    fn handle_search_key(&mut self, event: &KeyEvent) -> bool {
+    fn handle_search_key(&mut self, event: &KeyPress) -> bool {
         let ctrl = self.modifiers.control_key();
         let alt = self.modifiers.alt_key();
         let shift = self.modifiers.shift_key();
@@ -1545,6 +1588,7 @@ impl PwnTermApp {
         let snap = self.broker.snapshot();
         self.highlighter.sync_broker(&snap);
         let metrics = self.metrics();
+        let shown_preedit = self.shown_preedit();
 
         let Some(surface) = self.surface.as_mut() else {
             return;
@@ -1575,14 +1619,7 @@ impl PwnTermApp {
             self.config.window.padding_px,
             self.scale_factor,
         );
-        if let (Some((text, caret)), Some(cursor)) = (&self.preedit, &hit.text_cursor) {
-            // A composed secret is hidden like a typed one.
-            let (shown, caret) = if self.command_palette.open && self.command_palette.masks_typing()
-            {
-                ("•".repeat(text.chars().count()), None)
-            } else {
-                (text.clone(), *caret)
-            };
+        if let (Some((shown, caret)), Some(cursor)) = (shown_preedit, &hit.text_cursor) {
             render_preedit(
                 &mut buffer,
                 sz.width,
@@ -1702,6 +1739,7 @@ impl ApplicationHandler<AppEvent> for PwnTermApp {
                 self.show_toast(kind, message);
             }
         }
+        self.end_composition_left_behind();
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
@@ -1716,6 +1754,17 @@ impl ApplicationHandler<AppEvent> for PwnTermApp {
                 self.request_redraw();
             } else {
                 next_wake = Some(expire_at);
+            }
+        }
+
+        if let Some(back_at) = self.ime_back_at {
+            if now >= back_at {
+                self.ime_back_at = None;
+                if let Some(window) = &self.window {
+                    window.set_ime_allowed(true);
+                }
+            } else {
+                next_wake = Some(next_wake.map_or(back_at, |w| w.min(back_at)));
             }
         }
 
@@ -1771,7 +1820,9 @@ impl ApplicationHandler<AppEvent> for PwnTermApp {
                 self.modifiers = m.state();
             }
             WindowEvent::KeyboardInput { event, .. } => {
-                self.handle_key(event, event_loop);
+                if event.state == ElementState::Pressed {
+                    self.handle_key(event.into(), event_loop);
+                }
             }
             WindowEvent::Ime(event) => {
                 self.handle_ime(event);
@@ -1830,19 +1881,52 @@ impl ApplicationHandler<AppEvent> for PwnTermApp {
             }
             _ => {}
         }
+        self.end_composition_left_behind();
+    }
+}
+
+/// Make the input method throw away what it is composing. If it was turned off for that,
+/// returns how long to leave it off.
+#[cfg(target_os = "windows")]
+fn cancel_composition(window: &Window) -> Option<Duration> {
+    use windows_sys::Win32::UI::Input::Ime::{
+        ImmGetContext, ImmNotifyIME, ImmReleaseContext, CPS_CANCEL, NI_COMPOSITIONSTR,
+    };
+    let hwnd = window_hwnd(window)?;
+    // SAFETY: `hwnd` belongs to the window borrowed here, on whose thread this runs. The
+    // context is checked, used only here, and released once.
+    unsafe {
+        let context = ImmGetContext(hwnd);
+        if !context.is_null() {
+            ImmNotifyIME(context, NI_COMPOSITIONSTR, CPS_CANCEL, 0);
+            ImmReleaseContext(hwnd, context);
+        }
+    }
+    None
+}
+
+/// Turning the input method off is the only way winit has to end a composition here. It is
+/// asked over a connection, so text that is already on its way still arrives for a moment.
+#[cfg(not(target_os = "windows"))]
+fn cancel_composition(window: &Window) -> Option<Duration> {
+    window.set_ime_allowed(false);
+    Some(Duration::from_millis(200))
+}
+
+#[cfg(target_os = "windows")]
+fn window_hwnd(window: &Window) -> Option<*mut std::ffi::c_void> {
+    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    match window.window_handle().ok()?.as_raw() {
+        RawWindowHandle::Win32(win32) => Some(win32.hwnd.get() as *mut std::ffi::c_void),
+        _ => None,
     }
 }
 
 #[cfg(target_os = "windows")]
 fn apply_windows_dwm(window: &Window, dark: bool, caption_bgr: u32) {
-    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
-    let Ok(handle) = window.window_handle() else {
+    let Some(hwnd) = window_hwnd(window) else {
         return;
     };
-    let RawWindowHandle::Win32(win32) = handle.as_raw() else {
-        return;
-    };
-    let hwnd = win32.hwnd.get() as *mut std::ffi::c_void;
     let dark_val: i32 = if dark { 1 } else { 0 };
     // SAFETY: `hwnd` belongs to the window borrowed here, and each call gets a pointer to a
     // live local together with that local's size. The calls keep neither.
