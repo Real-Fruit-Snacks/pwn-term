@@ -1,6 +1,9 @@
+mod common;
+
 use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
+use std::sync::LazyLock;
 
 use chrono::Local;
 use tempfile::TempDir;
@@ -22,6 +25,25 @@ use pwn_term::theme::{Palette, Rgb, ThemeKind};
 use pwn_term::ui::font::FontAtlas;
 use pwn_term::ui::palette::{CommandPalette, PaletteAction, PaletteCategory, PlaceholderPrompt};
 use pwn_term::ui::renderer::{render_frame, render_preedit, SearchState, Toast, ToastKind};
+
+use common::Sandbox;
+
+/// The embedded fonts, and the fonts shared by everyone on this computer for other glyphs.
+/// The usual fallback also searches the home folder.
+fn test_fonts() -> FontAtlas {
+    static SHARED: LazyLock<fontdb::Database> = LazyLock::new(|| {
+        let mut db = fontdb::Database::new();
+        db.load_fonts_dir(if cfg!(windows) {
+            r"C:\Windows\Fonts"
+        } else {
+            "/usr/share/fonts"
+        });
+        db
+    });
+    let mut fonts = FontAtlas::new(None);
+    fonts.set_fallback_fonts(SHARED.clone());
+    fonts
+}
 
 fn build_fixture() -> (TempDir, BrokerPaths) {
     let tmp = TempDir::new().unwrap();
@@ -344,7 +366,7 @@ fn headless_framebuffer_renders_cyclorama_dawn_hud_and_palette() {
     let h = 720u32;
     let mut buf = vec![0u32; (w * h) as usize];
     let palette = ThemeKind::CycloramaDawn.palette();
-    let mut fonts = FontAtlas::new(None);
+    let mut fonts = test_fonts();
     let metrics = fonts.cell_metrics(14.5, 1.24);
     let mut hl = SemanticHighlighter::new(HighlightConfig::default(), Some(&snap));
     let mut modal = CommandPalette::default();
@@ -532,7 +554,7 @@ fn headless_split_terminal_renders_pentest_semantic_highlights() {
     let h = 800u32;
     let mut buf = vec![0u32; (w * h) as usize];
     let palette = ThemeKind::CycloramaDawn.palette();
-    let mut fonts = FontAtlas::new(None);
+    let mut fonts = test_fonts();
     let metrics = fonts.cell_metrics(14.0, 1.25);
     let mut hl = SemanticHighlighter::new(HighlightConfig::default(), Some(&snap));
     let modal = CommandPalette::default();
@@ -885,7 +907,7 @@ fn renderer_preserves_combining_marks_and_highlights_ipv6_and_adjacent_ipv4() {
     let w = 240u32;
     let h = 120u32;
     let palette = ThemeKind::CycloramaDawn.palette();
-    let mut fonts = FontAtlas::new(None);
+    let mut fonts = test_fonts();
     let metrics = fonts.cell_metrics(16.0, 1.25);
     let snap = pwn_term::broker::model::BrokerSnapshot::default();
     let mut hl = SemanticHighlighter::new(HighlightConfig::default(), None);
@@ -1070,7 +1092,7 @@ fn hardening_wsl_paths_playbooks_casttext_overflow_and_divider_clipping() {
     let w = 800u32;
     let h = 400u32;
     let palette = ThemeKind::CycloramaDawn.palette();
-    let mut fonts = FontAtlas::new(None);
+    let mut fonts = test_fonts();
     let metrics = fonts.cell_metrics(14.0, 1.25);
     let snap = pwn_term::broker::model::BrokerSnapshot::default();
     let mut hl = SemanticHighlighter::new(HighlightConfig::default(), None);
@@ -1134,18 +1156,16 @@ fn hardening_wsl_paths_playbooks_casttext_overflow_and_divider_clipping() {
 
 #[test]
 fn cli_binary_exit_codes_secret_masking_and_cast_text_safety() {
-    let bin = env!("CARGO_BIN_EXE_pwn-term");
+    let mut sandbox = Sandbox::new();
 
     // 1. `--version` exits 0 and prints version string.
-    let ver = std::process::Command::new(bin)
-        .arg("--version")
-        .output()
-        .unwrap();
+    let ver = sandbox.command().arg("--version").output().unwrap();
     assert_eq!(ver.status.code(), Some(0));
     assert!(String::from_utf8_lossy(&ver.stdout).contains("pwn-term v"));
 
     // 2. Invalid CLI flag exits 2.
-    let bad = std::process::Command::new(bin)
+    let bad = sandbox
+        .command()
         .arg("--not-a-valid-flag")
         .output()
         .unwrap();
@@ -1153,16 +1173,11 @@ fn cli_binary_exit_codes_secret_masking_and_cast_text_safety() {
 
     // 3. `status --json` and `playbooks <name>` mask secrets by default; `--include-secrets` reveals.
     let (_tmp, paths) = build_fixture();
-    let st = std::process::Command::new(bin)
-        .env("NO_COLOR", "1")
-        .args([
-            "--broker-opt",
-            paths.opt.to_str().unwrap(),
-            "--broker-home",
-            paths.home.to_str().unwrap(),
-            "status",
-            "--json",
-        ])
+    sandbox.opt = paths.opt;
+    sandbox.home = paths.home;
+    let st = sandbox
+        .command()
+        .args(["status", "--json"])
         .output()
         .unwrap();
     assert_eq!(st.status.code(), Some(0));
@@ -1170,32 +1185,17 @@ fn cli_binary_exit_codes_secret_masking_and_cast_text_safety() {
     assert!(!st_out.contains("s3rvice"));
     assert!(!st_out.contains("31d6cfe0d16ae931b73c59d7e0c089c0"));
 
-    let pb_masked = std::process::Command::new(bin)
-        .env("NO_COLOR", "1")
-        .args([
-            "--broker-opt",
-            paths.opt.to_str().unwrap(),
-            "--broker-home",
-            paths.home.to_str().unwrap(),
-            "playbooks",
-            "02-enum/smb",
-        ])
+    let pb_masked = sandbox
+        .command()
+        .args(["playbooks", "02-enum/smb"])
         .output()
         .unwrap();
     assert_eq!(pb_masked.status.code(), Some(0));
     assert!(!String::from_utf8_lossy(&pb_masked.stdout).contains("s3rvice"));
 
-    let pb_rev = std::process::Command::new(bin)
-        .env("NO_COLOR", "1")
-        .args([
-            "--broker-opt",
-            paths.opt.to_str().unwrap(),
-            "--broker-home",
-            paths.home.to_str().unwrap(),
-            "playbooks",
-            "02-enum/smb",
-            "--include-secrets",
-        ])
+    let pb_rev = sandbox
+        .command()
+        .args(["playbooks", "02-enum/smb", "--include-secrets"])
         .output()
         .unwrap();
     assert_eq!(pb_rev.status.code(), Some(0));
@@ -1209,7 +1209,8 @@ fn cli_binary_exit_codes_secret_masking_and_cast_text_safety() {
     w.write_output(b"hello world\r\n").unwrap();
     w.finish().unwrap();
 
-    let ct1 = std::process::Command::new(bin)
+    let ct1 = sandbox
+        .command()
         .args(["cast-text", cast_path.to_str().unwrap()])
         .output()
         .unwrap();
@@ -1219,14 +1220,16 @@ fn cli_binary_exit_codes_secret_masking_and_cast_text_safety() {
     assert!(txt_content.contains("target   dc01"));
 
     // Second run without `--force` refuses overwrite (exit 1).
-    let ct2 = std::process::Command::new(bin)
+    let ct2 = sandbox
+        .command()
         .args(["cast-text", cast_path.to_str().unwrap()])
         .output()
         .unwrap();
     assert_eq!(ct2.status.code(), Some(1));
 
     // Third run with `--force` succeeds (exit 0).
-    let ct3 = std::process::Command::new(bin)
+    let ct3 = sandbox
+        .command()
         .args(["cast-text", "--force", cast_path.to_str().unwrap()])
         .output()
         .unwrap();
@@ -1408,7 +1411,7 @@ fn edge_cases_scroll_wsl_confinement_quoting_masking_and_transcript_safety() {
         101,
         SessionBackend::Exec {
             argv: def_argv,
-            cwd: None,
+            cwd: Some(tmp.path().to_path_buf()),
         },
         Some("dc01".into()),
         None,
@@ -1654,7 +1657,6 @@ fn ui_responsive_tabs_inverse_contrast_secret_masking_and_day_cli() {
     use pwn_term::terminal::layout::{SplitDir, Tab};
     use pwn_term::terminal::Pane;
     use pwn_term::theme::Palette;
-    use pwn_term::ui::font::FontAtlas;
     use pwn_term::ui::palette::{is_secret_placeholder, CommandPalette, PlaceholderPrompt};
     use pwn_term::ui::renderer::{
         render_frame, SearchState, HORIZON_RULE_H, PANE_HEADER_H, TAB_BAR_H,
@@ -1690,10 +1692,10 @@ fn ui_responsive_tabs_inverse_contrast_secret_masking_and_day_cli() {
     );
 
     // 2. CLI binary: branded clap error (exit 2), recovery hint on missing playbook, and parseable `config` stdout.
-    let exe = env!("CARGO_BIN_EXE_pwn-term");
-    let bad_arg = std::process::Command::new(exe)
+    let sandbox = Sandbox::new();
+    let bad_arg = sandbox
+        .command()
         .arg("--nonexistent-flag-xyz")
-        .env("NO_COLOR", "1")
         .output()
         .unwrap();
     assert_eq!(bad_arg.status.code(), Some(2));
@@ -1708,11 +1710,7 @@ fn ui_responsive_tabs_inverse_contrast_secret_masking_and_day_cli() {
     );
 
     // Missing required argument preserves `<CAST>` detail in branded `[x]` error (no truncated dangling colon).
-    let missing_cast = std::process::Command::new(exe)
-        .arg("cast-text")
-        .env("NO_COLOR", "1")
-        .output()
-        .unwrap();
+    let missing_cast = sandbox.command().arg("cast-text").output().unwrap();
     assert_eq!(missing_cast.status.code(), Some(2));
     let missing_err = String::from_utf8_lossy(&missing_cast.stderr);
     assert!(
@@ -1725,11 +1723,7 @@ fn ui_responsive_tabs_inverse_contrast_secret_masking_and_day_cli() {
     );
 
     // `--help` wraps cleanly at <= 94 columns thanks to clap `wrap_help` + `term_width(92)`.
-    let help_out = std::process::Command::new(exe)
-        .arg("--help")
-        .env("NO_COLOR", "1")
-        .output()
-        .unwrap();
+    let help_out = sandbox.command().arg("--help").output().unwrap();
     assert!(help_out.status.success());
     let help_str = String::from_utf8_lossy(&help_out.stdout);
     let max_help_col = help_str
@@ -1742,11 +1736,7 @@ fn ui_responsive_tabs_inverse_contrast_secret_masking_and_day_cli() {
         "expected wrapped help <= 94 cols, got {max_help_col}:\n{help_str}"
     );
 
-    let cfg_out = std::process::Command::new(exe)
-        .arg("config")
-        .env("NO_COLOR", "1")
-        .output()
-        .unwrap();
+    let cfg_out = sandbox.command().arg("config").output().unwrap();
     assert!(cfg_out.status.success());
     let cfg_stdout = String::from_utf8_lossy(&cfg_out.stdout);
     assert!(
@@ -1877,7 +1867,7 @@ fn ui_responsive_tabs_inverse_contrast_secret_masking_and_day_cli() {
 
     // 4. Inverse-video cell must NOT receive incompatible semantic highlight fg/bg colors.
     let dawn = Palette::cyclorama_dawn();
-    let mut fonts = FontAtlas::new(None);
+    let mut fonts = test_fonts();
     let metrics = fonts.cell_metrics(14.0, 1.25);
     let mut hl = SemanticHighlighter::new(HighlightConfig::default(), None);
     let inv_pane = Pane::new_headless(
@@ -2283,7 +2273,7 @@ fn ui_responsive_tabs_inverse_contrast_secret_masking_and_day_cli() {
 fn composed_text_is_drawn_and_inserted_at_the_input_that_has_the_keyboard() {
     let (w, h) = (900u32, 600u32);
     let palette = ThemeKind::CycloramaDawn.palette();
-    let mut fonts = FontAtlas::new(None);
+    let mut fonts = test_fonts();
     let metrics = fonts.cell_metrics(16.0, 1.25);
     let snap = pwn_term::broker::model::BrokerSnapshot::default();
     let mut hl = SemanticHighlighter::new(HighlightConfig::default(), None);

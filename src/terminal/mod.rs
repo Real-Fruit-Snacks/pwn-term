@@ -572,7 +572,7 @@ mod tests {
             98,
             SessionBackend::Exec {
                 argv: argv.map(String::from).to_vec(),
-                cwd: None,
+                cwd: Some(std::env::temp_dir()),
             },
             None,
             None,
@@ -635,7 +635,10 @@ mod tests {
 
         let pane = Pane::spawn(
             99,
-            SessionBackend::Exec { argv, cwd: None },
+            SessionBackend::Exec {
+                argv,
+                cwd: Some(tmp.path().to_path_buf()),
+            },
             Some("dc01".into()),
             None,
             80,

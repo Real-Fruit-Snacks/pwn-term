@@ -210,6 +210,53 @@ impl FontAtlas {
         }
     }
 
+    /// Look for glyphs the embedded fonts lack in `db`, instead of in every installed font.
+    pub fn set_fallback_fonts(&mut self, db: fontdb::Database) {
+        let mut mono_pref = Vec::new();
+        let mut symbol_and_cjk = Vec::new();
+        let mut other_mono = Vec::new();
+        for face in db.faces() {
+            if face.weight != fontdb::Weight::NORMAL || face.style != fontdb::Style::Normal {
+                continue;
+            }
+            let family = face
+                .families
+                .first()
+                .map(|(n, _)| n.to_ascii_lowercase())
+                .unwrap_or_default();
+            if family.contains("cascadia")
+                || family.contains("dejavu sans mono")
+                || family.contains("jetbrains")
+                || family.contains("noto sans mono")
+                || family.contains("liberation mono")
+                || family.contains("consolas")
+            {
+                if mono_pref.len() < 8 {
+                    mono_pref.push(face.id);
+                }
+            } else if family.contains("segoe ui symbol")
+                || family.contains("noto sans symbols")
+                || family.contains("microsoft yahei")
+                || family.contains("yu gothic")
+                || family.contains("malgun gothic")
+                || family.contains("meiryo")
+                || family.contains("noto sans cjk")
+                || family.contains("dejavu sans")
+                || family.contains("segoe ui")
+            {
+                if symbol_and_cjk.len() < 12 {
+                    symbol_and_cjk.push(face.id);
+                }
+            } else if other_mono.len() < 8 && face.monospaced {
+                other_mono.push(face.id);
+            }
+        }
+        mono_pref.extend(symbol_and_cjk);
+        mono_pref.extend(other_mono);
+        self.fallback_candidates = mono_pref;
+        self.fallback_db = Some(db);
+    }
+
     fn find_fallback(&mut self, ch: char) -> Option<&Font> {
         if self.missing_chars.contains(&ch) {
             return None;
@@ -226,49 +273,7 @@ impl FontAtlas {
         if self.fallback_db.is_none() {
             let mut db = fontdb::Database::new();
             db.load_system_fonts();
-            let mut mono_pref = Vec::new();
-            let mut symbol_and_cjk = Vec::new();
-            let mut other_mono = Vec::new();
-            for face in db.faces() {
-                if face.weight != fontdb::Weight::NORMAL || face.style != fontdb::Style::Normal {
-                    continue;
-                }
-                let family = face
-                    .families
-                    .first()
-                    .map(|(n, _)| n.to_ascii_lowercase())
-                    .unwrap_or_default();
-                if family.contains("cascadia")
-                    || family.contains("dejavu sans mono")
-                    || family.contains("jetbrains")
-                    || family.contains("noto sans mono")
-                    || family.contains("liberation mono")
-                    || family.contains("consolas")
-                {
-                    if mono_pref.len() < 8 {
-                        mono_pref.push(face.id);
-                    }
-                } else if family.contains("segoe ui symbol")
-                    || family.contains("noto sans symbols")
-                    || family.contains("microsoft yahei")
-                    || family.contains("yu gothic")
-                    || family.contains("malgun gothic")
-                    || family.contains("meiryo")
-                    || family.contains("noto sans cjk")
-                    || family.contains("dejavu sans")
-                    || family.contains("segoe ui")
-                {
-                    if symbol_and_cjk.len() < 12 {
-                        symbol_and_cjk.push(face.id);
-                    }
-                } else if other_mono.len() < 8 && face.monospaced {
-                    other_mono.push(face.id);
-                }
-            }
-            mono_pref.extend(symbol_and_cjk);
-            mono_pref.extend(other_mono);
-            self.fallback_candidates = mono_pref;
-            self.fallback_db = Some(db);
+            self.set_fallback_fonts(db);
         }
 
         // Load each candidate face at most once per process and retain it so we never re-parse

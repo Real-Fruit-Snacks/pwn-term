@@ -42,6 +42,11 @@ libc = "0.2"
 [dev-dependencies]
 tempfile = "3"
 
+# Plays `wsl.exe` as well as testing, so it needs its own `main`.
+[[test]]
+name = "isolation"
+harness = false
+
 # Optimize pixel & VT dependencies even in dev builds for smooth 60fps rendering.
 [profile.dev.package."*"]
 opt-level = 2
