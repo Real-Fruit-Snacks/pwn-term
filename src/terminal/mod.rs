@@ -4,10 +4,10 @@
 pub mod backend;
 pub mod input;
 pub mod layout;
+mod writer;
 
-use std::io::{Read, Write};
+use std::io::Read;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -27,6 +27,7 @@ use crate::broker::paths::BrokerPaths;
 use crate::config::RecordConfig;
 use crate::record::{FinishedRecording, RecorderTap, TranscriptJob};
 use crate::terminal::backend::SessionBackend;
+use crate::terminal::writer::PtyInput;
 
 #[derive(Debug, Clone, Copy)]
 pub struct GridSize {
@@ -74,9 +75,9 @@ pub fn sanitize_title(raw: &str) -> String {
 pub struct PaneEventProxy {
     pane_id: u64,
     title: Arc<Mutex<String>>,
-    /// Bounded non-blocking channel for terminal query replies (`DSR`/`DA`) so the PTY reader
-    /// never performs a blocking write while holding `Term`'s lock.
-    reply_tx: Option<SyncSender<Vec<u8>>>,
+    /// Takes terminal query replies (`DSR`/`DA`) without blocking, so the PTY reader never
+    /// waits for a write while holding `Term`'s lock.
+    input: Option<PtyInput>,
     wake: WakeCallback,
     clipboard_cb: Arc<dyn Fn(u64, String) + Send + Sync>,
 }
@@ -93,10 +94,8 @@ impl EventListener for PaneEventProxy {
                 (self.wake)();
             }
             TermEvent::PtyWrite(text) => {
-                if let Some(tx) = &self.reply_tx {
-                    // Best-effort non-blocking send: drops excess replies under a DSR flood
-                    // rather than deadlocking the PTY reader thread.
-                    let _ = tx.try_send(text.into_bytes());
+                if let Some(input) = &self.input {
+                    input.reply(text.into_bytes());
                 }
             }
             TermEvent::ClipboardStore(_, text) => {
@@ -117,7 +116,7 @@ pub struct Pane {
     pub highlight_override: Option<bool>,
     pub term: Arc<FairMutex<Term<PaneEventProxy>>>,
     title: Arc<Mutex<String>>,
-    pty_writer: Arc<Mutex<Option<Box<dyn Write + Send>>>>,
+    input: Option<PtyInput>,
     pty_master: Arc<Mutex<Option<Box<dyn MasterPty + Send>>>>,
     child_killer: Arc<Mutex<Option<Box<dyn ChildKiller + Send + Sync>>>>,
     reader_thread: Mutex<Option<JoinHandle<()>>>,
@@ -174,33 +173,17 @@ impl Pane {
             .map_err(|e| format!("failed to open PTY reader: {e}"))?;
 
         let title = Arc::new(Mutex::new(String::new()));
-        let pty_writer: Arc<Mutex<Option<Box<dyn Write + Send>>>> =
-            Arc::new(Mutex::new(Some(writer)));
+        let input = PtyInput::spawn(id, writer)
+            .map_err(|e| format!("failed to spawn PTY writer thread: {e}"))?;
         let pty_master: Arc<Mutex<Option<Box<dyn MasterPty + Send>>>> =
             Arc::new(Mutex::new(Some(pair.master)));
         let child_killer: Arc<Mutex<Option<Box<dyn ChildKiller + Send + Sync>>>> =
             Arc::new(Mutex::new(Some(killer)));
 
-        let (reply_tx, reply_rx) = mpsc::sync_channel::<Vec<u8>>(64);
-        let r_writer = Arc::clone(&pty_writer);
-        let _ = thread::Builder::new()
-            .name(format!("pty-reply-{id}"))
-            .spawn(move || {
-                while let Ok(bytes) = reply_rx.recv() {
-                    let mut guard = r_writer.lock().unwrap();
-                    let Some(writer) = guard.as_mut() else {
-                        break;
-                    };
-                    if writer.write_all(&bytes).is_err() || writer.flush().is_err() {
-                        break;
-                    }
-                }
-            });
-
         let proxy = PaneEventProxy {
             pane_id: id,
             title: Arc::clone(&title),
-            reply_tx: Some(reply_tx),
+            input: Some(input.clone()),
             wake: Arc::clone(&wake),
             clipboard_cb,
         };
@@ -268,10 +251,10 @@ impl Pane {
 
         // Child waiter thread: on Windows ConPTY, `reader.read()` can remain open after the child
         // process exits as long as `pty_master` is held. Waiting for `child.wait()` here lets
-        // remaining output drain briefly, then closes `pty_master` + `pty_writer` so the reader
+        // remaining output drain briefly, then closes the PTY and its input so the reader
         // receives EOF, finalizes the recording + transcript, and marks `alive = false`.
         let w_master = Arc::clone(&pty_master);
-        let w_writer = Arc::clone(&pty_writer);
+        let w_input = input.clone();
         let w_reader_done = Arc::clone(&reader_done);
         let w_last_read = Arc::clone(&last_read);
         let w_alive = Arc::clone(&alive);
@@ -290,7 +273,7 @@ impl Pane {
                     thread::sleep(Duration::from_millis(15));
                 }
                 // Drop writer and master to unblock ConPTY EOF cleanly if still open.
-                *w_writer.lock().unwrap() = None;
+                w_input.close();
                 *w_master.lock().unwrap() = None;
                 let drain_deadline = Instant::now() + Duration::from_millis(500);
                 while !w_reader_done.load(Ordering::Acquire) && Instant::now() < drain_deadline {
@@ -307,7 +290,7 @@ impl Pane {
             highlight_override: None,
             term,
             title,
-            pty_writer,
+            input: Some(input),
             pty_master,
             child_killer,
             reader_thread: Mutex::new(Some(reader_handle)),
@@ -332,11 +315,10 @@ impl Pane {
         let cols = cols.max(10);
         let rows = rows.max(4);
         let title = Arc::new(Mutex::new(String::new()));
-        let pty_writer: Arc<Mutex<Option<Box<dyn Write + Send>>>> = Arc::new(Mutex::new(None));
         let proxy = PaneEventProxy {
             pane_id: id,
             title: Arc::clone(&title),
-            reply_tx: None,
+            input: None,
             wake: Arc::new(|| {}),
             clipboard_cb: Arc::new(|_, _| {}),
         };
@@ -360,7 +342,7 @@ impl Pane {
             highlight_override: None,
             term,
             title,
-            pty_writer,
+            input: None,
             pty_master: Arc::new(Mutex::new(None)),
             child_killer: Arc::new(Mutex::new(None)),
             reader_thread: Mutex::new(None),
@@ -401,10 +383,10 @@ impl Pane {
         self.alive.load(Ordering::Relaxed)
     }
 
+    /// Queue bytes for the program in the pane. Never blocks, even when it isn't reading.
     pub fn write_bytes(&self, bytes: &[u8]) {
-        if let Some(w) = self.pty_writer.lock().unwrap().as_mut() {
-            let _ = w.write_all(bytes);
-            let _ = w.flush();
+        if let Some(input) = &self.input {
+            input.send(bytes);
         }
     }
 
@@ -513,7 +495,9 @@ impl Pane {
         if let Some(mut killer) = self.child_killer.lock().unwrap().take() {
             let _ = killer.kill();
         }
-        *self.pty_writer.lock().unwrap() = None;
+        if let Some(input) = &self.input {
+            input.close();
+        }
         *self.pty_master.lock().unwrap() = None;
         if let Some(handle) = self.reader_thread.lock().unwrap().take() {
             let _ = handle.join();
@@ -527,7 +511,9 @@ impl Pane {
         if let Some(mut killer) = self.child_killer.lock().unwrap().take() {
             let _ = killer.kill();
         }
-        *self.pty_writer.lock().unwrap() = None;
+        if let Some(input) = &self.input {
+            input.close();
+        }
         *self.pty_master.lock().unwrap() = None;
         if let Some(handle) = self.reader_thread.lock().unwrap().take() {
             let _ = handle.join();
@@ -574,6 +560,47 @@ mod tests {
     fn sanitize_title_strips_controls_and_bidi() {
         let dirty = "evil\x1b[31m\r\n\u{202E}spoof";
         assert_eq!(sanitize_title(dirty), "evil[31mspoof");
+    }
+
+    #[test]
+    fn typed_input_reaches_the_program_in_order() {
+        #[cfg(target_os = "windows")]
+        let argv = ["cmd.exe", "/V:ON", "/C", "set /p X=&echo got_!X!"];
+        #[cfg(not(target_os = "windows"))]
+        let argv = ["/bin/sh", "-c", "read x; echo got_$x"];
+        let pane = Pane::spawn(
+            98,
+            SessionBackend::Exec {
+                argv: argv.map(String::from).to_vec(),
+                cwd: None,
+            },
+            None,
+            None,
+            80,
+            24,
+            1000,
+            false,
+            Arc::new(|| {}),
+            Arc::new(|_, _| {}),
+        )
+        .unwrap();
+        for key in ["a", "b", "c", "\r"] {
+            pane.write_bytes(key.as_bytes());
+        }
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            pane.start_selection(0, 0, Side::Left, SelectionType::Simple);
+            pane.update_selection(79, 23, Side::Right);
+            let screen = pane.selected_text().unwrap_or_default();
+            if screen.contains("got_abc") {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "no answer on screen, got: {screen:?}"
+            );
+            thread::sleep(Duration::from_millis(25));
+        }
     }
 
     #[test]

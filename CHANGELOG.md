@@ -10,6 +10,7 @@ All notable changes to `pwn-term` are documented in this file.
 - The project page adds an interactive layout preview, a visible shortcut guide
   and separate downloads for each platform.
 - The Windows build no longer needs the Visual C++ Redistributable.
+- A large paste into a program that isn't reading its input no longer freezes the window.
 - Watching pwn-broker is much lighter. Playbooks are read again only when they change,
   one helper replaces the `wsl.exe` calls made on every refresh, and Linux no longer
   starts `ip`.
