@@ -1844,6 +1844,8 @@ fn apply_windows_dwm(window: &Window, dark: bool, caption_bgr: u32) {
     };
     let hwnd = win32.hwnd.get() as *mut std::ffi::c_void;
     let dark_val: i32 = if dark { 1 } else { 0 };
+    // SAFETY: `hwnd` belongs to the window borrowed here, and each call gets a pointer to a
+    // live local together with that local's size. The calls keep neither.
     unsafe {
         // DWMWA_USE_IMMERSIVE_DARK_MODE = 20, DWMWA_CAPTION_COLOR = 35
         windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute(
