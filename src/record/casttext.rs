@@ -234,7 +234,10 @@ impl TextScreen {
         if top == 0 && bottom + 1 == self.rows {
             // O(count) VecDeque pop/push without cloning rows.
             for _ in 0..count {
-                let mut recycled = self.grid.pop_front().unwrap_or_else(|| vec![' '; self.cols]);
+                let mut recycled = self
+                    .grid
+                    .pop_front()
+                    .unwrap_or_else(|| vec![' '; self.cols]);
                 recycled.fill(' ');
                 self.grid.push_back(recycled);
                 self.times.pop_front();
@@ -488,13 +491,7 @@ impl Perform for TextScreen {
         }
     }
 
-    fn csi_dispatch(
-        &mut self,
-        params: &Params,
-        intermediates: &[u8],
-        _ignore: bool,
-        action: char,
-    ) {
+    fn csi_dispatch(&mut self, params: &Params, intermediates: &[u8], _ignore: bool, action: char) {
         let p = |idx: usize, default: usize| -> usize {
             params
                 .iter()
@@ -507,8 +504,12 @@ impl Perform for TextScreen {
 
         match action {
             'A' => self.cursor_y = self.cursor_y.saturating_sub(p(0, 1).min(self.rows)),
-            'B' | 'e' => self.cursor_y = (self.cursor_y + p(0, 1).min(self.rows)).min(self.rows - 1),
-            'C' | 'a' => self.cursor_x = (self.cursor_x + p(0, 1).min(self.cols)).min(self.cols - 1),
+            'B' | 'e' => {
+                self.cursor_y = (self.cursor_y + p(0, 1).min(self.rows)).min(self.rows - 1)
+            }
+            'C' | 'a' => {
+                self.cursor_x = (self.cursor_x + p(0, 1).min(self.cols)).min(self.cols - 1)
+            }
             'D' => self.cursor_x = self.cursor_x.saturating_sub(p(0, 1).min(self.cols)),
             'E' => {
                 self.cursor_y = (self.cursor_y + p(0, 1).min(self.rows)).min(self.rows - 1);
@@ -765,7 +766,10 @@ pub fn write_text_copy(
             path: parent.to_path_buf(),
             source,
         })?;
-    if let Err(source) = tmp_file.write_all(text.as_bytes()).and_then(|()| tmp_file.flush()) {
+    if let Err(source) = tmp_file
+        .write_all(text.as_bytes())
+        .and_then(|()| tmp_file.flush())
+    {
         drop(tmp_file);
         let _ = fs::remove_file(&tmp_path);
         return Err(CastTextError::Io {
@@ -955,10 +959,12 @@ fn parse_header(path: &Path, first_line: &str) -> Result<CastHeader, CastTextErr
             reason: "expected asciicast version 3".into(),
         });
     }
-    let term = val.get("term").ok_or_else(|| CastTextError::InvalidHeader {
-        path: path.to_path_buf(),
-        reason: "header has no term object".into(),
-    })?;
+    let term = val
+        .get("term")
+        .ok_or_else(|| CastTextError::InvalidHeader {
+            path: path.to_path_buf(),
+            reason: "header has no term object".into(),
+        })?;
     let cols = term
         .get("cols")
         .and_then(|v| v.as_u64())
@@ -1077,7 +1083,12 @@ fn time_of(base_ts: Option<i64>, elapsed: f64) -> String {
     } else {
         0
     };
-    format!("{:02}:{:02}:{:02}", secs / 3600, (secs / 60) % 60, secs % 60)
+    format!(
+        "{:02}:{:02}:{:02}",
+        secs / 3600,
+        (secs / 60) % 60,
+        secs % 60
+    )
 }
 
 #[cfg(test)]
@@ -1090,8 +1101,10 @@ mod tests {
     fn renders_pwn_broker_compatible_timed_text_copy() {
         let tmp = TempDir::new().unwrap();
         let cast = tmp.path().join("2026-12-17_0532.cast");
-        let mut w = CastWriter::create(cast.clone(), 80, 24, "forest dc01 box-1", Local::now()).unwrap();
-        w.write_output(b"\x1b[32m$ nmap -sV 10.10.10.161\x1b[0m\r\n").unwrap();
+        let mut w =
+            CastWriter::create(cast.clone(), 80, 24, "forest dc01 box-1", Local::now()).unwrap();
+        w.write_output(b"\x1b[32m$ nmap -sV 10.10.10.161\x1b[0m\r\n")
+            .unwrap();
         w.write_output(b"445/tcp open microsoft-ds\r\n").unwrap();
         w.write_output(b"\x1b[?1049hVIM SCREEN\x1b[?1049l").unwrap();
         w.write_output(b"done\r\n").unwrap();
@@ -1131,7 +1144,8 @@ mod tests {
         let tmp = TempDir::new().unwrap();
         let cast = tmp.path().join("scroll.cast");
         let mut w = CastWriter::create(cast.clone(), 80, 24, "forest dc01", Local::now()).unwrap();
-        w.write_output(b"hello\r\n\x1b[999999S\x1b[999999Tworld\r\n").unwrap();
+        w.write_output(b"hello\r\n\x1b[999999S\x1b[999999Tworld\r\n")
+            .unwrap();
         w.finish().unwrap();
 
         let start = Instant::now();

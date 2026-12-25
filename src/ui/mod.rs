@@ -268,8 +268,7 @@ impl PwnTermApp {
         }
         let id = self.alloc_id();
         let snap = self.broker.snapshot();
-        let effective_target = target_tag
-            .or_else(|| snap.current_target().map(|t| t.name.clone()));
+        let effective_target = target_tag.or_else(|| snap.current_target().map(|t| t.name.clone()));
         let target_ip = effective_target
             .as_deref()
             .and_then(|name| snap.target_by_name(name))
@@ -367,7 +366,11 @@ impl PwnTermApp {
         }
     }
 
-    fn split_active(&mut self, dir: SplitDir, backend_override: Option<SessionBackend>) -> Option<u64> {
+    fn split_active(
+        &mut self,
+        dir: SplitDir,
+        backend_override: Option<SessionBackend>,
+    ) -> Option<u64> {
         let cur_id = self.focused_pane_id()?;
         let (backend, tag) = {
             let p = self.panes.get(&cur_id)?;
@@ -475,8 +478,10 @@ impl PwnTermApp {
     fn estimate_full_grid(&self) -> (u16, u16) {
         let ws = self.workspace_rect();
         let m = self.metrics();
-        let cols = (ws.w.saturating_sub(self.config.window.padding_px * 2) / m.cell_w.max(1)).max(40) as u16;
-        let rows = (ws.h.saturating_sub(self.config.window.padding_px * 2) / m.cell_h.max(1)).max(12) as u16;
+        let cols = (ws.w.saturating_sub(self.config.window.padding_px * 2) / m.cell_w.max(1))
+            .max(40) as u16;
+        let rows = (ws.h.saturating_sub(self.config.window.padding_px * 2) / m.cell_h.max(1))
+            .max(12) as u16;
         (cols, rows)
     }
 
@@ -1126,8 +1131,8 @@ impl PwnTermApp {
             _ => {
                 // Allow normal typing AND Windows AltGr (Ctrl+Alt producing printable chars).
                 let is_altgr = self.modifiers.control_key() && self.modifiers.alt_key();
-                let allow_text = is_altgr
-                    || (!self.modifiers.control_key() && !self.modifiers.alt_key());
+                let allow_text =
+                    is_altgr || (!self.modifiers.control_key() && !self.modifiers.alt_key());
                 if allow_text {
                     if let Some(txt) = event.text.as_deref() {
                         let mut changed = false;
@@ -1173,8 +1178,7 @@ impl PwnTermApp {
                 let total = self.hit_map.search_matches;
                 if total > 0 {
                     if shift {
-                        self.search.active_match =
-                            (self.search.active_match + total - 1) % total;
+                        self.search.active_match = (self.search.active_match + total - 1) % total;
                     } else {
                         self.search.active_match = (self.search.active_match + 1) % total;
                     }
@@ -1713,7 +1717,8 @@ impl ApplicationHandler<AppEvent> for PwnTermApp {
                 };
                 if lines != 0 {
                     if self.command_palette.open {
-                        self.command_palette.move_selection(if lines > 0 { -1 } else { 1 });
+                        self.command_palette
+                            .move_selection(if lines > 0 { -1 } else { 1 });
                     } else if let Some(p) = self.active_pane() {
                         let mode = p.mode();
                         let px = self.mouse_pos.0.max(0.0) as u32;
@@ -1729,8 +1734,7 @@ impl ApplicationHandler<AppEvent> for PwnTermApp {
                             let metrics = self.metrics();
                             let col = ((px - info.grid_rect.x) / metrics.cell_w.max(1)) as usize;
                             let row = ((py - info.grid_rect.y) / metrics.cell_h.max(1)) as usize;
-                            if let Some(seq) =
-                                input::encode_mouse_event(mode, btn, col, row, true)
+                            if let Some(seq) = input::encode_mouse_event(mode, btn, col, row, true)
                             {
                                 p.write_bytes(&seq);
                                 sent_mouse = true;

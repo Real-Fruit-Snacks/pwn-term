@@ -302,8 +302,7 @@ fn parse_toml_datetime(val: Option<&toml::Value>) -> Option<DateTime<Utc>> {
 fn load_box(folder_host: &Path, folder_posix: &str) -> Result<BoxInfo, String> {
     let raw = fs::read_to_string(folder_host.join("box.toml"))
         .map_err(|e| format!("could not read box.toml: {e}"))?;
-    let val: toml::Value =
-        toml::from_str(&raw).map_err(|e| format!("invalid box.toml: {e}"))?;
+    let val: toml::Value = toml::from_str(&raw).map_err(|e| format!("invalid box.toml: {e}"))?;
 
     let mut flags = BTreeMap::new();
     if let Some(tbl) = val.get("flags").and_then(|v| v.as_table()) {
@@ -418,10 +417,7 @@ fn load_targets(box_folder: &Path) -> Vec<TargetInfo> {
             .unwrap_or_else(|| entry.file_name().to_string_lossy().to_string());
         let ips = str_list(val.get("ips"));
         let hostnames = str_list(val.get("hostnames"));
-        let added = val
-            .get("added")
-            .map(|v| v.to_string())
-            .unwrap_or_default();
+        let added = val.get("added").map(|v| v.to_string()).unwrap_or_default();
         rows.push((
             added,
             TargetInfo {
@@ -889,7 +885,10 @@ note = "AS-REP"
         assert_eq!(snap.targets.len(), 1);
         assert_eq!(snap.targets[0].ips, vec!["10.10.10.161"]);
         assert_eq!(snap.creds.len(), 1);
-        assert_eq!(snap.creds[0].masked_label(), "#1 htb.local\\svc-alfresco [password]");
+        assert_eq!(
+            snap.creds[0].masked_label(),
+            "#1 htb.local\\svc-alfresco [password]"
+        );
         assert_eq!(snap.playbooks.len(), 1);
         assert_eq!(snap.playbooks[0].title, "SMB Shares");
     }

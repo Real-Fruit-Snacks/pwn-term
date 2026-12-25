@@ -73,8 +73,7 @@ impl FontAtlas {
         let mono_regular = custom.unwrap_or_else(|| {
             Font::from_bytes(AZERET_REGULAR, settings).expect("embedded Azeret Mono regular")
         });
-        let mono_bold =
-            Font::from_bytes(AZERET_BOLD, settings).expect("embedded Azeret Mono bold");
+        let mono_bold = Font::from_bytes(AZERET_BOLD, settings).expect("embedded Azeret Mono bold");
         let ui_regular =
             Font::from_bytes(ALBERT_REGULAR, settings).expect("embedded Albert Sans regular");
         let ui_bold = Font::from_bytes(ALBERT_BOLD, settings).expect("embedded Albert Sans bold");

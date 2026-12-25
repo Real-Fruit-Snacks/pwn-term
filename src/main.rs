@@ -9,9 +9,7 @@ use pwn_term::broker::playbooks::{build_auto_vars, fill_placeholders};
 use pwn_term::broker::read_snapshot;
 use pwn_term::cli::{Cli, Command, Console, VERSION_STR};
 use pwn_term::config::Config;
-use pwn_term::record::casttext::{
-    infer_cast_metadata, write_text_copy, write_text_copy_exclusive,
-};
+use pwn_term::record::casttext::{infer_cast_metadata, write_text_copy, write_text_copy_exclusive};
 use pwn_term::terminal::backend::resolve_backend;
 use pwn_term::ui::{self, LaunchOptions};
 
@@ -90,7 +88,9 @@ fn main() -> ExitCode {
     let (mut config, config_path) = match Config::load(cli.config.as_deref()) {
         Ok(pair) => pair,
         Err(err) => {
-            console.fail(&format!("{err} — fix the file or remove it to use defaults"));
+            console.fail(&format!(
+                "{err} — fix the file or remove it to use defaults"
+            ));
             return ExitCode::from(1);
         }
     };
@@ -223,7 +223,10 @@ fn run_subcommand(
             }
             if !snap.scans.is_empty() {
                 for s in &snap.scans {
-                    console.info(&format!("scan running: {} ({}) [{}]", s.target, s.ip, s.plan));
+                    console.info(&format!(
+                        "scan running: {} ({}) [{}]",
+                        s.target, s.ip, s.plan
+                    ));
                 }
             }
             if !snap.recordings.is_empty() {
@@ -323,12 +326,18 @@ fn run_subcommand(
         Command::Config { init } => {
             if init {
                 if config_path.exists() {
-                    console.info_err(&format!("config already exists at {}", config_path.display()));
+                    console.info_err(&format!(
+                        "config already exists at {}",
+                        config_path.display()
+                    ));
                 } else if let Err(err) = config.save_starter(config_path) {
                     console.fail(&format!("{err}"));
                     return ExitCode::from(1);
                 } else {
-                    console.ok_err(&format!("wrote starter config to {}", config_path.display()));
+                    console.ok_err(&format!(
+                        "wrote starter config to {}",
+                        config_path.display()
+                    ));
                 }
             }
             println!("# config path: {}", config_path.display());

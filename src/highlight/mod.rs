@@ -284,7 +284,10 @@ mod tests {
         assert!(kinds.contains(&(RuleKind::Cve, "CVE-2024-3094")));
 
         // Ctrl+Click lookup on target IP column works
-        let ip_span = spans.iter().find(|s| s.kind == RuleKind::BoxTarget).unwrap();
+        let ip_span = spans
+            .iter()
+            .find(|s| s.kind == RuleKind::BoxTarget)
+            .unwrap();
         assert_eq!(
             SemanticHighlighter::copyable_token_at(&spans, ip_span.col_start + 2),
             Some("10.10.10.161")

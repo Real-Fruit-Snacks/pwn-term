@@ -103,7 +103,11 @@ pub fn draw_product_tile(canvas: &mut Canvas<'_>, x: i32, y: i32, size_px: u32, 
     let (sw, sh, src) = if is_dark {
         (PRODUCT_TILE_SIZE, PRODUCT_TILE_SIZE, PRODUCT_TILE_RGBA)
     } else {
-        (PRODUCT_TILE_SIZE, PRODUCT_TILE_SIZE, PRODUCT_TILE_LIGHT_RGBA)
+        (
+            PRODUCT_TILE_SIZE,
+            PRODUCT_TILE_SIZE,
+            PRODUCT_TILE_LIGHT_RGBA,
+        )
     };
     let sw_f = sw as f32;
     let sh_f = sh as f32;
@@ -657,7 +661,10 @@ fn icon_primitives(kind: IconKind) -> Vec<Prim<'static>> {
         ],
         IconKind::Info => vec![
             Prim::Arc(12.0, 12.0, 8.5, 321.5, 323.5),
-            Prim::Poly(&[(10.75, 11.25), (12.0, 11.25), (12.0, 16.0), (13.5, 16.0)], false),
+            Prim::Poly(
+                &[(10.75, 11.25), (12.0, 11.25), (12.0, 16.0), (13.5, 16.0)],
+                false,
+            ),
             Prim::FillRect(10.75, 6.5, 2.5, 2.5),
         ],
         IconKind::AlertTriangle => vec![
@@ -721,7 +728,10 @@ mod tests {
                 let mask = rasterize_icon(kind, size);
                 assert_eq!(mask.len(), (size * size) as usize);
                 let lit = mask.iter().filter(|&&a| a > 32).count();
-                assert!(lit >= 10, "icon {kind:?} at {size}px had only {lit} lit pixels");
+                assert!(
+                    lit >= 10,
+                    "icon {kind:?} at {size}px had only {lit} lit pixels"
+                );
             }
         }
     }

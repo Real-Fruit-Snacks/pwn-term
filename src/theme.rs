@@ -75,11 +75,7 @@ pub fn lerp_oklab(a: Rgb, b: Rgb, t: f32) -> Rgb {
     let t = f64::from(t.clamp(0.0, 1.0));
     let (l1, a1, b1) = rgb_to_oklab(a);
     let (l2, a2, b2) = rgb_to_oklab(b);
-    oklab_to_rgb(
-        l1 + (l2 - l1) * t,
-        a1 + (a2 - a1) * t,
-        b1 + (b2 - b1) * t,
-    )
+    oklab_to_rgb(l1 + (l2 - l1) * t, a1 + (a2 - a1) * t, b1 + (b2 - b1) * t)
 }
 
 fn srgb_to_linear(u: u8) -> f64 {

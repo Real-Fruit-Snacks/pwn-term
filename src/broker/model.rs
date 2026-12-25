@@ -161,7 +161,10 @@ impl CredInfo {
                 shell_single_quote(&format!("{principal}@{target}"))
             )
         } else {
-            let full = format!("{principal}:{}@{target}", sanitize_shell_inline(&self.secret));
+            let full = format!(
+                "{principal}:{}@{target}",
+                sanitize_shell_inline(&self.secret)
+            );
             shell_single_quote(&full)
         }
     }

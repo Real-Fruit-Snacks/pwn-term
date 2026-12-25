@@ -129,13 +129,7 @@ pub fn render_frame(
         scale,
         &mut hit,
     );
-    canvas.draw_horizon_rule(
-        0,
-        tab_bar_h as i32,
-        width as i32,
-        horizon_h as i32,
-        palette,
-    );
+    canvas.draw_horizon_rule(0, tab_bar_h as i32, width as i32, horizon_h as i32, palette);
 
     // 2. Active Tab Workspace (BSP Split Panes)
     let ws_top = tab_bar_h + horizon_h;
@@ -205,9 +199,7 @@ pub fn render_frame(
     hit.search_matches = active_search_matches;
 
     // 3. Bottom Live `pwn-broker` Status HUD
-    let focused_pane = tabs
-        .get(active_tab)
-        .and_then(|t| panes.get(&t.focused));
+    let focused_pane = tabs.get(active_tab).and_then(|t| panes.get(&t.focused));
     render_status_hud(
         &mut canvas,
         fonts,
@@ -239,8 +231,15 @@ pub fn render_frame(
 
     // 5. Quick-Insert Command Palette Modal (Ctrl+K / Ctrl+Shift+P)
     if palette_modal.open {
-        hit.palette_visible_rows =
-            render_palette_modal(&mut canvas, fonts, palette, width, height, palette_modal, scale);
+        hit.palette_visible_rows = render_palette_modal(
+            &mut canvas,
+            fonts,
+            palette,
+            width,
+            height,
+            palette_modal,
+            scale,
+        );
     }
 
     // 6. Toast Notification (always painted above backdrop so feedback stays legible)
@@ -467,8 +466,8 @@ fn render_tab_bar(
         } else {
             // Reserve the full hit area for the active/total counter.
             let inner_avail = (avail - ov_w - tab_gap).max(narrow_min_tab_w.min(avail));
-            let slots = (((inner_avail + tab_gap) / (min_tab_w + tab_gap)).max(1) as usize)
-                .min(total_tabs);
+            let slots =
+                (((inner_avail + tab_gap) / (min_tab_w + tab_gap)).max(1) as usize).min(total_tabs);
             let half = slots / 2;
             let mut start = active.saturating_sub(half);
             if start + slots > total_tabs {
@@ -484,8 +483,8 @@ fn render_tab_bar(
     let per_tab_budget = if vis_count == 0 {
         max_tab_cap
     } else {
-        let raw_per = (strip_avail - tab_gap * (vis_count.saturating_sub(1) as i32))
-            / (vis_count as i32);
+        let raw_per =
+            (strip_avail - tab_gap * (vis_count.saturating_sub(1) as i32)) / (vis_count as i32);
         raw_per.clamp(narrow_min_tab_w.min(strip_avail), max_tab_cap)
     };
     let tabs_end_x = x + strip_avail;
@@ -593,8 +592,13 @@ fn render_tab_bar(
             FontFace::UiRegular
         };
         let title_max_x = x + tab_w - scaled_i32(8, scale);
-        let title_shown =
-            truncate_with_ellipsis(fonts, title_face, &label, font_sz, (title_max_x - text_x).max(0));
+        let title_shown = truncate_with_ellipsis(
+            fonts,
+            title_face,
+            &label,
+            font_sz,
+            (title_max_x - text_x).max(0),
+        );
         canvas.draw_text(
             fonts,
             title_face,
@@ -667,7 +671,14 @@ fn render_tab_bar(
         let plus_ico = scaled_u32(16, scale);
         let ix = x + (plus_w - plus_ico as i32) / 2;
         let iy = badge_y + (badge_h - plus_ico as i32) / 2;
-        canvas.draw_icon(IconKind::Plus, ix, iy, plus_ico, palette.steel_ink, x + plus_w - 2);
+        canvas.draw_icon(
+            IconKind::Plus,
+            ix,
+            iy,
+            plus_ico,
+            palette.steel_ink,
+            x + plus_w - 2,
+        );
         hit.new_tab_btn = Some(Rect {
             x: x.max(0) as u32,
             y: 0,
@@ -808,7 +819,14 @@ fn render_pane(
                 .and_then(|t| t.primary_address())
                 .map(|ip| format!(" {ip}"))
                 .unwrap_or_default();
-            canvas.draw_icon(IconKind::Capture, px, hdr_iy, hdr_ico, palette.beacon_ink, max_x);
+            canvas.draw_icon(
+                IconKind::Capture,
+                px,
+                hdr_iy,
+                hdr_ico,
+                palette.beacon_ink,
+                max_x,
+            );
             px += hdr_ico as i32 + scaled_i32(4, scale);
             px = canvas.draw_text(
                 fonts,
@@ -833,7 +851,14 @@ fn render_pane(
         }
 
         if let Some((rec_tgt, secs)) = pane.recorder.status() {
-            canvas.draw_icon(IconKind::Video, px, hdr_iy, hdr_ico, palette.fault_ink, max_x);
+            canvas.draw_icon(
+                IconKind::Video,
+                px,
+                hdr_iy,
+                hdr_ico,
+                palette.fault_ink,
+                max_x,
+            );
             px += hdr_ico as i32 + scaled_i32(4, scale);
             px = canvas.draw_text(
                 fonts,
@@ -897,7 +922,16 @@ fn render_pane(
     };
 
     // Snapshot visible terminal cells quickly while holding FairMutex, then release immediately.
-    let (rows_count, cols_count, alt_screen, cursor_col, cursor_row, cursor_shape, cursor_visible, row_cells) = {
+    let (
+        rows_count,
+        cols_count,
+        alt_screen,
+        cursor_col,
+        cursor_row,
+        cursor_shape,
+        cursor_visible,
+        row_cells,
+    ) = {
         let term = pane.term.lock();
         let content = term.renderable_content();
         let rows = term.screen_lines();
@@ -928,7 +962,8 @@ fn render_pane(
             if r < 0 || (r as usize) >= rows || c >= cols {
                 continue;
             }
-            let selected = selection.is_some_and(|sel| sel.contains_cell(&indexed, cur.point, cur.shape));
+            let selected =
+                selection.is_some_and(|sel| sel.contains_cell(&indexed, cur.point, cur.shape));
             let zerowidth = indexed
                 .cell
                 .zerowidth()
@@ -997,9 +1032,7 @@ fn render_pane(
                 // Join soft-wrapped physical rows into one logical line indexed by linear column `row_off * cols_count + col`.
                 let mut logical = String::new();
                 let mut map: Vec<(usize, usize)> = Vec::new();
-                for (row_off, row_cells_slice) in
-                    row_cells[start_r..=end_r].iter().enumerate()
-                {
+                for (row_off, row_cells_slice) in row_cells[start_r..=end_r].iter().enumerate() {
                     let base_col = row_off * cols_count;
                     for (col_idx, cell) in row_cells_slice.iter().enumerate() {
                         if cell.flags.contains(CellFlags::WIDE_CHAR_SPACER) {
@@ -1170,7 +1203,13 @@ fn render_pane(
                         canvas.fill_rect(px, py, cur_stroke, ch_h, palette.cursor_bg);
                     }
                     CursorShape::Underline => {
-                        canvas.fill_rect(px, py + ch_h - cur_stroke, cw, cur_stroke, palette.cursor_bg);
+                        canvas.fill_rect(
+                            px,
+                            py + ch_h - cur_stroke,
+                            cw,
+                            cur_stroke,
+                            palette.cursor_bg,
+                        );
                     }
                     CursorShape::Hidden => {}
                 }
@@ -1644,7 +1683,9 @@ fn render_status_hud(
     // Pass 2: compact suffixes (widest/lowest-priority first) before hiding anything.
     if total_width(&badges) > avail {
         let mut order: Vec<usize> = (0..badges.len()).collect();
-        order.sort_by_key(|&i| std::cmp::Reverse((badges[i].priority, badges[i].full_w - badges[i].compact_w)));
+        order.sort_by_key(|&i| {
+            std::cmp::Reverse((badges[i].priority, badges[i].full_w - badges[i].compact_w))
+        });
         for idx in order {
             if total_width(&badges) <= avail {
                 break;
@@ -1663,7 +1704,11 @@ fn render_status_hud(
         let cur_w = total_width(&badges);
         let ov_extra = if hidden_count > 0 {
             let ov_w = measure_icon_badge(fonts, None, &format!("+{hidden_count}"), "", sz, scale);
-            if cur_w > 0 { gap + ov_w } else { ov_w }
+            if cur_w > 0 {
+                gap + ov_w
+            } else {
+                ov_w
+            }
         } else {
             0
         };
@@ -1810,7 +1855,11 @@ fn render_search_bar(
     let count_lbl = if search.query.is_empty() {
         String::new()
     } else if match_count > 0 {
-        format!("[{}/{}]", (search.active_match % match_count) + 1, match_count)
+        format!(
+            "[{}/{}]",
+            (search.active_match % match_count) + 1,
+            match_count
+        )
     } else {
         "[0]".to_string()
     };
@@ -1823,9 +1872,19 @@ fn render_search_bar(
     let text_max = (bx + bw - scaled_i32(8, scale) - count_w).max(text_x);
     let text_avail = (text_max - text_x - caret_w - 2).max(0);
     let shown_query = if search.query.is_empty() {
-        if compact { "find..." } else { "type to search viewport..." }
+        if compact {
+            "find..."
+        } else {
+            "type to search viewport..."
+        }
     } else if text_avail > 0 {
-        tail_slice_for_width(fonts, FontFace::MonoRegular, &search.query, sz_txt, text_avail)
+        tail_slice_for_width(
+            fonts,
+            FontFace::MonoRegular,
+            &search.query,
+            sz_txt,
+            text_avail,
+        )
     } else {
         ""
     };
@@ -1951,15 +2010,26 @@ fn render_palette_modal(
     scale: f64,
 ) -> usize {
     // Dim backdrop
-    canvas.fill_rect_alpha(0, 0, width as i32, height as i32, Rgb::from_hex(0x000000), 145);
+    canvas.fill_rect_alpha(
+        0,
+        0,
+        width as i32,
+        height as i32,
+        Rgb::from_hex(0x000000),
+        145,
+    );
 
-    let mw = (width as i32 - scaled_i32(80, scale))
-        .clamp(scaled_i32(420, scale).min(width as i32 - 16), scaled_i32(780, scale));
+    let mw = (width as i32 - scaled_i32(80, scale)).clamp(
+        scaled_i32(420, scale).min(width as i32 - 16),
+        scaled_i32(780, scale),
+    );
     let mh = if modal.placeholder_prompt.is_some() {
         scaled_i32(232, scale).min(height as i32 - scaled_i32(64, scale))
     } else {
-        (height as i32 - scaled_i32(120, scale))
-            .clamp(scaled_i32(240, scale).min(height as i32 - 32), scaled_i32(540, scale))
+        (height as i32 - scaled_i32(120, scale)).clamp(
+            scaled_i32(240, scale).min(height as i32 - 32),
+            scaled_i32(540, scale),
+        )
     };
     let mx = (width as i32 - mw) / 2;
     let my = ((height as i32 - mh) / 3).max(scaled_i32(46, scale));
@@ -2025,7 +2095,8 @@ fn render_palette_modal(
         let state_w = if state_lbl.is_empty() {
             0
         } else {
-            fonts.measure_text(FontFace::MonoBold, state_lbl, state_sz) as i32 + scaled_i32(10, scale)
+            fonts.measure_text(FontFace::MonoBold, state_lbl, state_sz) as i32
+                + scaled_i32(10, scale)
         };
         canvas.draw_text(
             fonts,
@@ -2073,8 +2144,13 @@ fn render_palette_modal(
         let in_max = mx + mw - scaled_i32(26, scale);
         let in_avail = (in_max - in_x - caret_w - 4).max(16);
         let input_display = prompt.display_input(modal.reveal_secrets);
-        let visible_input =
-            tail_slice_for_width(fonts, FontFace::MonoRegular, &input_display, input_sz, in_avail);
+        let visible_input = tail_slice_for_width(
+            fonts,
+            FontFace::MonoRegular,
+            &input_display,
+            input_sz,
+            in_avail,
+        );
         let in_end = canvas.draw_text(
             fonts,
             FontFace::MonoRegular,
@@ -2234,7 +2310,8 @@ fn render_palette_modal(
         );
     } else {
         let q_avail = (q_max_x - q_start_x - caret_w - 4).max(16);
-        let shown_q = tail_slice_for_width(fonts, FontFace::MonoRegular, &modal.query, q_sz, q_avail);
+        let shown_q =
+            tail_slice_for_width(fonts, FontFace::MonoRegular, &modal.query, q_sz, q_avail);
         let q_end = canvas.draw_text(
             fonts,
             FontFace::MonoRegular,
@@ -2278,11 +2355,12 @@ fn render_palette_modal(
     } else {
         "@tgt #cred ?pb /srv >act  Enter: select"
     };
-    let hint_str = if (fonts.measure_text(FontFace::MonoRegular, hint_wide, hint_sz) as i32) <= hint_avail {
-        hint_wide
-    } else {
-        hint_narrow
-    };
+    let hint_str =
+        if (fonts.measure_text(FontFace::MonoRegular, hint_wide, hint_sz) as i32) <= hint_avail {
+            hint_wide
+        } else {
+            hint_narrow
+        };
     canvas.draw_text(
         fonts,
         FontFace::MonoRegular,
@@ -2688,13 +2766,7 @@ fn find_search_cols(
         let c1 = col_by_byte
             .binary_search_by_key(&abs_end, |&(b, _)| b)
             .map(|i| col_by_byte[i].1)
-            .unwrap_or_else(|i| {
-                if i == 0 {
-                    c0
-                } else {
-                    col_by_byte[i - 1].1 + 1
-                }
-            });
+            .unwrap_or_else(|i| if i == 0 { c0 } else { col_by_byte[i - 1].1 + 1 });
         if c1 > c0 {
             out.push((c0, c1));
         }

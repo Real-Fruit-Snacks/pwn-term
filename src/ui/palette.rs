@@ -63,7 +63,10 @@ pub enum PaletteAction {
     /// Tag the active pane with a target name.
     TagPaneTarget(Option<String>),
     /// Tag the active pane AND cd into the target's folder.
-    CdToTarget { target: String, folder_posix: String },
+    CdToTarget {
+        target: String,
+        folder_posix: String,
+    },
     /// Drill into a playbook's commands (by playbook `rel`).
     OpenPlaybook(String),
     /// Toggle asciicast v3 recording on active pane.
@@ -199,7 +202,8 @@ impl PlaceholderPrompt {
     pub fn commit_current(&mut self) -> Option<String> {
         let key = self.current_placeholder().to_string();
         if !self.current_input.is_empty() {
-            self.values.insert(key, std::mem::take(&mut self.current_input));
+            self.values
+                .insert(key, std::mem::take(&mut self.current_input));
         }
         self.index += 1;
         if self.index >= self.pending.len() {
@@ -244,7 +248,13 @@ impl CommandPalette {
         self.reveal_secrets = false;
         self.active_playbook = None;
         self.placeholder_prompt = None;
-        self.rebuild(snapshot, pane_target, is_recording, highlight_on, default_lport);
+        self.rebuild(
+            snapshot,
+            pane_target,
+            is_recording,
+            highlight_on,
+            default_lport,
+        );
     }
 
     pub fn close(&mut self) {
@@ -298,7 +308,8 @@ impl CommandPalette {
                 );
                 // Always keep masked auto-vars independent of `self.reveal_secrets` so toggling
                 // `Tab` inside `PlaceholderPrompt` never leaks an auto-filled secret in masked mode.
-                let masked_vars = build_auto_vars(snapshot, pane_target, None, default_lport, false);
+                let masked_vars =
+                    build_auto_vars(snapshot, pane_target, None, default_lport, false);
                 let real_vars = build_auto_vars(snapshot, pane_target, None, default_lport, true);
                 let filter = self.query.trim().to_ascii_lowercase();
                 for cmd in &pb.commands {
@@ -346,12 +357,7 @@ impl CommandPalette {
         if matches!(cat, PaletteCategory::All | PaletteCategory::Targets) {
             for t in &snapshot.targets {
                 let addr = t.primary_address().unwrap_or("");
-                let hay = format!(
-                    "{} {} {}",
-                    t.name,
-                    t.ips.join(" "),
-                    t.hostnames.join(" ")
-                );
+                let hay = format!("{} {} {}", t.name, t.ips.join(" "), t.hostnames.join(" "));
                 if let Some(score) = fuzzy_score(&hay, &needle_lower) {
                     // Primary action: tag current pane with this target
                     all.push(PaletteItem {
@@ -359,7 +365,10 @@ impl CommandPalette {
                         badge_kind: BadgeKind::Target,
                         title: format!("Tag pane -> {} ({})", t.name, addr),
                         subtitle: format!("scope: {} · hosts: {}", t.scope, t.hostnames.join(", ")),
-                        preview: format!("Sets pane target badge & recording folder to targets/{}/recordings/", t.name),
+                        preview: format!(
+                            "Sets pane target badge & recording folder to targets/{}/recordings/",
+                            t.name
+                        ),
                         action: PaletteAction::TagPaneTarget(Some(t.name.clone())),
                         score: score + 18,
                     });
@@ -424,7 +433,10 @@ impl CommandPalette {
                 .and_then(|t| t.primary_address())
                 .unwrap_or("<TargetIP>");
             for c in &snapshot.creds {
-                let hay = format!("{} {} {} {} {}", c.username, c.domain, c.kind, c.found_on, c.note);
+                let hay = format!(
+                    "{} {} {} {} {}",
+                    c.username, c.domain, c.kind, c.found_on, c.note
+                );
                 if let Some(score) = fuzzy_score(&hay, &needle_lower) {
                     let secret_preview = if self.reveal_secrets {
                         c.secret.clone()
@@ -448,7 +460,11 @@ impl CommandPalette {
                         preview: if self.reveal_secrets {
                             c.netexec_flags()
                         } else {
-                            format!("-u '{}' {} ••••••••", c.username, if c.is_hash() { "-H" } else { "-p" })
+                            format!(
+                                "-u '{}' {} ••••••••",
+                                c.username,
+                                if c.is_hash() { "-H" } else { "-p" }
+                            )
                         },
                         action: PaletteAction::InsertText(c.netexec_flags()),
                         score: score + 14,
@@ -552,7 +568,11 @@ impl CommandPalette {
                         all.push(PaletteItem {
                             badge: "[srv]".into(),
                             badge_kind: BadgeKind::Serve,
-                            title: format!("Download {} ({})", f.url_path, if prefer_windows { "PowerShell" } else { "wget" }),
+                            title: format!(
+                                "Download {} ({})",
+                                f.url_path,
+                                if prefer_windows { "PowerShell" } else { "wget" }
+                            ),
                             subtitle: srv.base_url.clone(),
                             preview: primary_preview,
                             action: PaletteAction::InsertText(primary_cmd),
@@ -561,7 +581,11 @@ impl CommandPalette {
                         all.push(PaletteItem {
                             badge: "[srv]".into(),
                             badge_kind: BadgeKind::Serve,
-                            title: format!("Download {} ({})", f.url_path, if prefer_windows { "wget" } else { "PowerShell" }),
+                            title: format!(
+                                "Download {} ({})",
+                                f.url_path,
+                                if prefer_windows { "wget" } else { "PowerShell" }
+                            ),
                             subtitle: srv.base_url.clone(),
                             preview: alt_preview,
                             action: PaletteAction::InsertText(alt_cmd),
@@ -578,7 +602,9 @@ impl CommandPalette {
                 };
                 let upload_preview = format!("curl -T <file> {upload_url_shown}");
                 let ps_upload_preview = windows_upload_line(&upload_url_shown);
-                if let Some(score) = fuzzy_score("serve upload loot curl put powershell", &needle_lower) {
+                if let Some(score) =
+                    fuzzy_score("serve upload loot curl put powershell", &needle_lower)
+                {
                     all.push(PaletteItem {
                         badge: "[put]".into(),
                         badge_kind: BadgeKind::Serve,
@@ -615,17 +641,72 @@ impl CommandPalette {
             };
 
             let builtins: Vec<(&str, &str, &str, PaletteAction)> = vec![
-                ("[rec]", rec_label, "Writes pwn-broker-compatible .cast + .txt", PaletteAction::ToggleRecording),
-                ("[hl]", hl_label, "IPs, MACs, target IPs, VPN IP, hashes, CVEs, keywords", PaletteAction::ToggleHighlight),
-                ("[ui]", "Cycle Cyclorama theme (Dawn / Steel / Day) (Ctrl+Shift+L)", "LX 263 Dark default · LX 512 Alabaster Day opt-in", PaletteAction::CycleTheme),
-                ("[pane]", "Split pane horizontally (Ctrl+Shift+D)", "Side-by-side split", PaletteAction::SplitHorizontal),
-                ("[pane]", "Split pane vertically (Ctrl+Shift+E)", "Stacked top/bottom split", PaletteAction::SplitVertical),
-                ("[pane]", "Toggle pane zoom (Ctrl+Shift+Z)", "Maximize active split temporarily", PaletteAction::ToggleZoom),
-                ("[tab]", "New tab (default backend) (Ctrl+Shift+T)", "Opens a fresh Kali / local shell tab", PaletteAction::NewTabDefault),
-                ("[tab]", "New local host shell tab", "Opens local PowerShell / host $SHELL", PaletteAction::NewTabLocal),
-                ("[pwn]", "Open pwn-broker prompt in split pane", "Runs pwn-broker resume/status in a new split", PaletteAction::OpenBrokerPrompt),
-                ("[note]", "Open active box notes.md in vim split pane", "Uses pwn-broker's vimrc when available", PaletteAction::OpenNotesPane),
-                ("[sync]", "Refresh pwn-broker state now", "Re-reads box.toml, targets, creds, VPN, serve, scans", PaletteAction::RefreshBroker),
+                (
+                    "[rec]",
+                    rec_label,
+                    "Writes pwn-broker-compatible .cast + .txt",
+                    PaletteAction::ToggleRecording,
+                ),
+                (
+                    "[hl]",
+                    hl_label,
+                    "IPs, MACs, target IPs, VPN IP, hashes, CVEs, keywords",
+                    PaletteAction::ToggleHighlight,
+                ),
+                (
+                    "[ui]",
+                    "Cycle Cyclorama theme (Dawn / Steel / Day) (Ctrl+Shift+L)",
+                    "LX 263 Dark default · LX 512 Alabaster Day opt-in",
+                    PaletteAction::CycleTheme,
+                ),
+                (
+                    "[pane]",
+                    "Split pane horizontally (Ctrl+Shift+D)",
+                    "Side-by-side split",
+                    PaletteAction::SplitHorizontal,
+                ),
+                (
+                    "[pane]",
+                    "Split pane vertically (Ctrl+Shift+E)",
+                    "Stacked top/bottom split",
+                    PaletteAction::SplitVertical,
+                ),
+                (
+                    "[pane]",
+                    "Toggle pane zoom (Ctrl+Shift+Z)",
+                    "Maximize active split temporarily",
+                    PaletteAction::ToggleZoom,
+                ),
+                (
+                    "[tab]",
+                    "New tab (default backend) (Ctrl+Shift+T)",
+                    "Opens a fresh Kali / local shell tab",
+                    PaletteAction::NewTabDefault,
+                ),
+                (
+                    "[tab]",
+                    "New local host shell tab",
+                    "Opens local PowerShell / host $SHELL",
+                    PaletteAction::NewTabLocal,
+                ),
+                (
+                    "[pwn]",
+                    "Open pwn-broker prompt in split pane",
+                    "Runs pwn-broker resume/status in a new split",
+                    PaletteAction::OpenBrokerPrompt,
+                ),
+                (
+                    "[note]",
+                    "Open active box notes.md in vim split pane",
+                    "Uses pwn-broker's vimrc when available",
+                    PaletteAction::OpenNotesPane,
+                ),
+                (
+                    "[sync]",
+                    "Refresh pwn-broker state now",
+                    "Re-reads box.toml, targets, creds, VPN, serve, scans",
+                    PaletteAction::RefreshBroker,
+                ),
             ];
 
             for (badge, title, sub, action) in builtins {

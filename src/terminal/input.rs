@@ -182,7 +182,11 @@ pub fn encode_mouse_event(
 pub fn encode_alt_scroll(delta_lines: i32, mode: TermMode) -> Vec<u8> {
     let app_cursor = mode.contains(TermMode::APP_CURSOR);
     let seq: &[u8] = if delta_lines > 0 {
-        if app_cursor { b"\x1bOA" } else { b"\x1b[A" }
+        if app_cursor {
+            b"\x1bOA"
+        } else {
+            b"\x1b[A"
+        }
     } else if app_cursor {
         b"\x1bOB"
     } else {

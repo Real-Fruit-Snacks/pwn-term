@@ -99,7 +99,10 @@ pub fn offered_files(
         }
     }
     for name in &tool_names {
-        pairs.extend(walk_dir(&tools_upload_host.join(name), &format!("/{name}/")));
+        pairs.extend(walk_dir(
+            &tools_upload_host.join(name),
+            &format!("/{name}/"),
+        ));
     }
 
     let base = base_url(address, port);
@@ -154,8 +157,7 @@ fn walk_dir(root: &Path, prefix: &str) -> Vec<(String, PathBuf)> {
 fn percent_encode_path(path: &str) -> String {
     let mut out = String::with_capacity(path.len());
     for byte in path.bytes() {
-        let safe = byte.is_ascii_alphanumeric()
-            || matches!(byte, b'/' | b'-' | b'_' | b'.' | b'~');
+        let safe = byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b'-' | b'_' | b'.' | b'~');
         if safe {
             out.push(byte as char);
         } else {

@@ -191,7 +191,13 @@ impl RecorderTap {
                         .join("pwn-term")
                         .join("recordings")
                 });
-                ("standalone".to_string(), String::new(), raw_tgt, folder, false)
+                (
+                    "standalone".to_string(),
+                    String::new(),
+                    raw_tgt,
+                    folder,
+                    false,
+                )
             };
 
         fs::create_dir_all(&rec_folder)
@@ -372,7 +378,9 @@ impl RecorderTap {
     }
 
     /// Take a previously finished recording (and any deferred transcript job) finalized on EOF.
-    pub fn take_last_finished_deferred(&self) -> Option<(FinishedRecording, Option<TranscriptJob>)> {
+    pub fn take_last_finished_deferred(
+        &self,
+    ) -> Option<(FinishedRecording, Option<TranscriptJob>)> {
         self.last_finished.lock().unwrap().take()
     }
 
@@ -396,7 +404,10 @@ impl RecorderTap {
 }
 
 /// Atomically create a unique temporary file in `dir` with `create_new(true)` (never follows symlinks).
-pub(crate) fn create_exclusive_temp_file(dir: &Path, prefix: &str) -> std::io::Result<(PathBuf, fs::File)> {
+pub(crate) fn create_exclusive_temp_file(
+    dir: &Path,
+    prefix: &str,
+) -> std::io::Result<(PathBuf, fs::File)> {
     let pid = std::process::id();
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -480,7 +491,12 @@ fn read_proc_start_ticks(pid: u32) -> Option<String> {
 
 pub fn format_duration(secs: u64) -> String {
     if secs >= 3600 {
-        format!("{:02}:{:02}:{:02}", secs / 3600, (secs / 60) % 60, secs % 60)
+        format!(
+            "{:02}:{:02}:{:02}",
+            secs / 3600,
+            (secs / 60) % 60,
+            secs % 60
+        )
     } else {
         format!("{:02}:{:02}", secs / 60, secs % 60)
     }

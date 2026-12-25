@@ -218,9 +218,8 @@ pub fn parse_playbook_text(
 
 /// Strip `{{{` / `Playbook: ...` / vim run block (`my` .. `'y`) / `END OF ... PLAYBOOK` / `}}}`.
 fn strip_playbook_envelope(lines: &[String]) -> (String, Vec<String>) {
-    let has_header = lines.len() > 1
-        && lines[0].trim() == FOLD_START
-        && lines[1].starts_with(PLAYBOOK_PREFIX);
+    let has_header =
+        lines.len() > 1 && lines[0].trim() == FOLD_START && lines[1].starts_with(PLAYBOOK_PREFIX);
 
     let (title, mut body) = if !has_header {
         (String::new(), lines.to_vec())
@@ -384,13 +383,26 @@ pub fn build_auto_vars(
     if let Some(t) = target {
         if let Some(ip) = t.ips.first() {
             let clean = sanitize_shell_inline(ip);
-            for key in ["<TargetIP>", "<Target>", "<IP>", "<RHOST>", "<DC_IP>", "<DCIP>"] {
+            for key in [
+                "<TargetIP>",
+                "<Target>",
+                "<IP>",
+                "<RHOST>",
+                "<DC_IP>",
+                "<DCIP>",
+            ] {
                 vars.insert(key.to_string(), clean.clone());
             }
         }
         if let Some(host) = t.hostnames.first() {
             let clean = sanitize_shell_inline(host);
-            for key in ["<TargetHost>", "<Hostname>", "<Host>", "<FQDN>", "<TargetFQDN>"] {
+            for key in [
+                "<TargetHost>",
+                "<Hostname>",
+                "<Host>",
+                "<FQDN>",
+                "<TargetFQDN>",
+            ] {
                 vars.insert(key.to_string(), clean.clone());
             }
             let parts: Vec<&str> = clean.split('.').collect();
@@ -576,7 +588,13 @@ smbclient -L //<TargetIP>/ -U '<Domain>\\<User>%<Pass>'
 END OF SMB PLAYBOOK
 }}}
 ";
-        let pb = parse_playbook_text("smb", "02-enum/smb", "playbooks", Path::new("smb.md"), sample);
+        let pb = parse_playbook_text(
+            "smb",
+            "02-enum/smb",
+            "playbooks",
+            Path::new("smb.md"),
+            sample,
+        );
         assert_eq!(pb.title, "SMB Enumeration");
         assert_eq!(pb.commands.len(), 2);
         assert!(pb.placeholders.contains(&"<TargetIP>".to_string()));

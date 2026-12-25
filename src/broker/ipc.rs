@@ -107,7 +107,10 @@ impl IpcEndpoint {
                 if !is_loopback_tcp(addr) {
                     return None;
                 }
-                let sock_addr = addr.to_socket_addrs().ok()?.find(|a| a.ip().is_loopback())?;
+                let sock_addr = addr
+                    .to_socket_addrs()
+                    .ok()?
+                    .find(|a| a.ip().is_loopback())?;
                 let mut stream = TcpStream::connect_timeout(&sock_addr, CONNECT_TIMEOUT).ok()?;
                 let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
                 let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
@@ -173,7 +176,9 @@ mod tests {
             client_id: process_client_id().to_string(),
             pane_id: 7,
             target: "dc01".into(),
-            cast_path: "/home/kali/pwn-broker/active/forest/targets/dc01/recordings/2026-12-17_0532.cast".into(),
+            cast_path:
+                "/home/kali/pwn-broker/active/forest/targets/dc01/recordings/2026-12-17_0532.cast"
+                    .into(),
         };
         let json = serde_json::to_string(&req).unwrap();
         assert!(json.contains("\"op\":\"register_recording\""));
@@ -196,7 +201,10 @@ mod tests {
 
     #[test]
     fn bounded_response_rejects_oversized_line() {
-        let huge = format!("{{\"event\":\"ok\",\"message\":\"{}\"}}\n", "a".repeat(70_000));
+        let huge = format!(
+            "{{\"event\":\"ok\",\"message\":\"{}\"}}\n",
+            "a".repeat(70_000)
+        );
         assert!(read_bounded_response(huge.as_bytes()).is_none());
     }
 }

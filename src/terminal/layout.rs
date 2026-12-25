@@ -37,7 +37,9 @@ impl SplitNode {
     pub fn contains(&self, pane_id: u64) -> bool {
         match self {
             Self::Leaf(id) => *id == pane_id,
-            Self::Split { first, second, .. } => first.contains(pane_id) || second.contains(pane_id),
+            Self::Split { first, second, .. } => {
+                first.contains(pane_id) || second.contains(pane_id)
+            }
         }
     }
 

@@ -269,15 +269,7 @@ impl<'a> Canvas<'a> {
     }
 
     /// Draw a canonical RFS Precision Silkscreen vector icon (`24×24u`, `1.75px` `square`/`miter`).
-    pub fn draw_icon(
-        &mut self,
-        kind: IconKind,
-        x: i32,
-        y: i32,
-        size_px: u32,
-        fg: Rgb,
-        max_x: i32,
-    ) {
+    pub fn draw_icon(&mut self, kind: IconKind, x: i32, y: i32, size_px: u32, fg: Rgb, max_x: i32) {
         let size = size_px.clamp(8, 64);
         let mask = icons::rasterize_icon(kind, size);
         let clip_r = max_x.min(self.clip_x1);
@@ -387,8 +379,8 @@ impl<'a> Canvas<'a> {
             fonts.measure_text(FontFace::MonoRegular, label, font_size) as i32
         };
         let radius = (4.0 * s).round().clamp(4.0, 8.0) as i32;
-        let total_w = (pad_x * 2 + icon_sz as i32 + icon_gap + tag_w + gap + lbl_w)
-            .min((max_x - x).max(0));
+        let total_w =
+            (pad_x * 2 + icon_sz as i32 + icon_gap + tag_w + gap + lbl_w).min((max_x - x).max(0));
         if total_w < (14.0 * s).round() as i32 {
             return 0;
         }
@@ -572,7 +564,13 @@ impl<'a> Canvas<'a> {
         }
         if d > 0 {
             let sw = stroke(d);
-            self.fill_rect(cx - sw / 2, cy - max_h / 2, sw, (y + h) - (cy - max_h / 2), fg);
+            self.fill_rect(
+                cx - sw / 2,
+                cy - max_h / 2,
+                sw,
+                (y + h) - (cy - max_h / 2),
+                fg,
+            );
         }
         if l > 0 {
             let sh = stroke(l);
@@ -580,7 +578,13 @@ impl<'a> Canvas<'a> {
         }
         if r > 0 {
             let sh = stroke(r);
-            self.fill_rect(cx - max_v / 2, cy - sh / 2, (x + w) - (cx - max_v / 2), sh, fg);
+            self.fill_rect(
+                cx - max_v / 2,
+                cy - sh / 2,
+                (x + w) - (cx - max_v / 2),
+                sh,
+                fg,
+            );
         }
         true
     }

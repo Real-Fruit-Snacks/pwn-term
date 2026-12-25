@@ -152,7 +152,14 @@ fn end_to_end_broker_palette_and_playbook_autofill() {
 
     // 1. Credentials in palette are masked by default and reveal on Tab
     let mut pal = CommandPalette::default();
-    pal.open_with(PaletteCategory::Creds, &snap, snap.current_target(), false, true, 4444);
+    pal.open_with(
+        PaletteCategory::Creds,
+        &snap,
+        snap.current_target(),
+        false,
+        true,
+        4444,
+    );
     assert!(!pal.items.is_empty());
     assert!(pal.items[0].preview.contains("••••"));
     pal.reveal_secrets = true;
@@ -163,9 +170,18 @@ fn end_to_end_broker_palette_and_playbook_autofill() {
     // 2. Playbook auto-fill populates TargetIP/User/Pass/Domain and flags <ShareName>
     let pb = &snap.playbooks[0];
     let vars = build_auto_vars(&snap, snap.current_target(), snap.creds.first(), 4444, true);
-    let masked_vars = build_auto_vars(&snap, snap.current_target(), snap.creds.first(), 4444, false);
+    let masked_vars = build_auto_vars(
+        &snap,
+        snap.current_target(),
+        snap.creds.first(),
+        4444,
+        false,
+    );
     let (filled1, rem1) = fill_placeholders(&pb.commands[0].command, &vars);
-    assert_eq!(filled1, "nxc smb 10.10.10.161 -u 'svc-alfresco' -p 's3rvice' --shares");
+    assert_eq!(
+        filled1,
+        "nxc smb 10.10.10.161 -u 'svc-alfresco' -p 's3rvice' --shares"
+    );
     assert!(rem1.is_empty());
 
     let (filled2, rem2) = fill_placeholders(&pb.commands[1].command, &vars);
@@ -192,7 +208,14 @@ fn end_to_end_broker_palette_and_playbook_autofill() {
     );
 
     // 3. Target palette contains tag & IP insert actions
-    pal.open_with(PaletteCategory::Targets, &snap, snap.current_target(), false, true, 4444);
+    pal.open_with(
+        PaletteCategory::Targets,
+        &snap,
+        snap.current_target(),
+        false,
+        true,
+        4444,
+    );
     assert!(pal
         .items
         .iter()
@@ -231,12 +254,24 @@ fn end_to_end_semantic_highlighting_with_custom_rule() {
         .collect();
     let spans = hl.scan_row(line, &map, &palette);
 
-    assert!(spans.iter().any(|s| s.kind == RuleKind::BoxTarget && s.matched_text == "forest.htb.local"));
-    assert!(spans.iter().any(|s| s.kind == RuleKind::BoxTarget && s.matched_text == "10.10.10.161"));
-    assert!(spans.iter().any(|s| s.kind == RuleKind::PortProto && s.matched_text == "88/tcp"));
-    assert!(spans.iter().any(|s| s.kind == RuleKind::MacAddress && s.matched_text == "00:50:56:9a:bc:de"));
-    assert!(spans.iter().any(|s| s.kind == RuleKind::Custom && s.matched_text == "MSSQLSvc/dc01:1433"));
-    assert!(spans.iter().any(|s| s.kind == RuleKind::VpnIp && s.matched_text == "10.10.14.23"));
+    assert!(spans
+        .iter()
+        .any(|s| s.kind == RuleKind::BoxTarget && s.matched_text == "forest.htb.local"));
+    assert!(spans
+        .iter()
+        .any(|s| s.kind == RuleKind::BoxTarget && s.matched_text == "10.10.10.161"));
+    assert!(spans
+        .iter()
+        .any(|s| s.kind == RuleKind::PortProto && s.matched_text == "88/tcp"));
+    assert!(spans
+        .iter()
+        .any(|s| s.kind == RuleKind::MacAddress && s.matched_text == "00:50:56:9a:bc:de"));
+    assert!(spans
+        .iter()
+        .any(|s| s.kind == RuleKind::Custom && s.matched_text == "MSSQLSvc/dc01:1433"));
+    assert!(spans
+        .iter()
+        .any(|s| s.kind == RuleKind::VpnIp && s.matched_text == "10.10.14.23"));
 }
 
 #[test]
@@ -313,7 +348,14 @@ fn headless_framebuffer_renders_cyclorama_dawn_hud_and_palette() {
     let metrics = fonts.cell_metrics(14.5, 1.24);
     let mut hl = SemanticHighlighter::new(HighlightConfig::default(), Some(&snap));
     let mut modal = CommandPalette::default();
-    modal.open_with(PaletteCategory::All, &snap, snap.current_target(), false, true, 4444);
+    modal.open_with(
+        PaletteCategory::All,
+        &snap,
+        snap.current_target(),
+        false,
+        true,
+        4444,
+    );
 
     let toast = Toast {
         kind: ToastKind::Ok,
@@ -344,8 +386,14 @@ fn headless_framebuffer_renders_cyclorama_dawn_hud_and_palette() {
     assert!(hit.hl_toggle_btn.is_some());
     assert!(hit.theme_toggle_btn.is_some());
     // Ensure pixels were rendered across chrome, oklab horizon rule, modal, and HUD
-    let non_black = buf.iter().filter(|&&px| px != Rgb::from_hex(0x050507).to_u32()).count();
-    assert!(non_black > 50_000, "expected full UI frame pixels, got {non_black}");
+    let non_black = buf
+        .iter()
+        .filter(|&&px| px != Rgb::from_hex(0x050507).to_u32())
+        .count();
+    assert!(
+        non_black > 50_000,
+        "expected full UI frame pixels, got {non_black}"
+    );
 
     if let Ok(ppm_path) = std::env::var("PWN_TERM_PREVIEW_PPM") {
         let mut ppm = Vec::with_capacity((w * h * 3) as usize + 32);
@@ -518,19 +566,27 @@ fn headless_split_terminal_renders_pentest_semantic_highlights() {
     );
     // Verify soft-wrapped tokens across 68-col split are highlighted intact!
     assert!(
-        all_left_spans.iter().any(|s| s.kind == RuleKind::SecretHash && s.matched_text.len() == 65),
+        all_left_spans
+            .iter()
+            .any(|s| s.kind == RuleKind::SecretHash && s.matched_text.len() == 65),
         "expected wrapped 65-char NTLM LM:NT pair to highlight intact across WRAPLINE"
     );
     assert!(
-        all_left_spans.iter().any(|s| s.kind == RuleKind::Fault && s.matched_text == "STATUS_LOGON_FAILURE"),
+        all_left_spans
+            .iter()
+            .any(|s| s.kind == RuleKind::Fault && s.matched_text == "STATUS_LOGON_FAILURE"),
         "expected wrapped STATUS_LOGON_FAILURE to highlight intact"
     );
     assert!(
-        all_left_spans.iter().any(|s| s.kind == RuleKind::Win && s.matched_text == "Pwn3d!"),
+        all_left_spans
+            .iter()
+            .any(|s| s.kind == RuleKind::Win && s.matched_text == "Pwn3d!"),
         "expected wrapped Pwn3d! to highlight intact"
     );
     assert!(
-        all_left_spans.iter().any(|s| s.kind == RuleKind::Cve && s.matched_text == "CVE-2024-3094"),
+        all_left_spans
+            .iter()
+            .any(|s| s.kind == RuleKind::Cve && s.matched_text == "CVE-2024-3094"),
         "expected wrapped CVE-2024-3094 to highlight intact"
     );
 
@@ -640,18 +696,40 @@ fn security_quoting_masking_and_json_redaction() {
     });
 
     let mut pal = CommandPalette::default();
-    pal.open_with(PaletteCategory::Playbooks, &snap, snap.current_target(), false, true, 4444);
+    pal.open_with(
+        PaletteCategory::Playbooks,
+        &snap,
+        snap.current_target(),
+        false,
+        true,
+        4444,
+    );
     pal.active_playbook = Some("02-enum/smb".into());
     pal.query.clear();
     pal.rebuild(&snap, snap.current_target(), false, true, 4444);
     assert!(!pal.items.is_empty());
     for item in &pal.items {
-        assert!(!item.title.contains("s3rvice"), "leaked password in title: {}", item.title);
-        assert!(!item.preview.contains("s3rvice"), "leaked password in preview: {}", item.preview);
+        assert!(
+            !item.title.contains("s3rvice"),
+            "leaked password in title: {}",
+            item.title
+        );
+        assert!(
+            !item.preview.contains("s3rvice"),
+            "leaked password in preview: {}",
+            item.preview
+        );
     }
 
     // Serve palette must mask upload secret when reveal_secrets=false.
-    pal.open_with(PaletteCategory::Serve, &snap, snap.current_target(), false, true, 4444);
+    pal.open_with(
+        PaletteCategory::Serve,
+        &snap,
+        snap.current_target(),
+        false,
+        true,
+        4444,
+    );
     for item in &pal.items {
         assert!(!item.subtitle.contains("TOPSECRET99"));
         assert!(!item.preview.contains("TOPSECRET99"));
@@ -676,7 +754,17 @@ fn recording_rejects_traversal_and_never_overwrites_concurrent_casts() {
 
     let tap = RecorderTap::new();
     let err = tap
-        .start(1, Some("../sibling"), 80, 24, None, &snap, &paths, &cfg, None)
+        .start(
+            1,
+            Some("../sibling"),
+            80,
+            24,
+            None,
+            &snap,
+            &paths,
+            &cfg,
+            None,
+        )
         .unwrap_err();
     assert!(err.contains("invalid") || err.contains("disallowed"));
 
@@ -694,8 +782,12 @@ fn recording_rejects_traversal_and_never_overwrites_concurrent_casts() {
     tap2.on_output(b"second-session\r\n");
     tap1.stop().unwrap();
     tap2.stop().unwrap();
-    assert!(fs::read_to_string(&path1).unwrap().contains("first-session"));
-    assert!(fs::read_to_string(&path2).unwrap().contains("second-session"));
+    assert!(fs::read_to_string(&path1)
+        .unwrap()
+        .contains("first-session"));
+    assert!(fs::read_to_string(&path2)
+        .unwrap()
+        .contains("second-session"));
 }
 
 #[test]
@@ -753,7 +845,10 @@ fn broker_watcher_detects_in_place_target_ip_update() {
             break;
         }
     }
-    assert!(saw_update, "BrokerWatcher failed to publish in-place IP update");
+    assert!(
+        saw_update,
+        "BrokerWatcher failed to publish in-place IP update"
+    );
 }
 
 #[test]
@@ -768,43 +863,44 @@ fn renderer_preserves_combining_marks_and_highlights_ipv6_and_adjacent_ipv4() {
     let mut hl = SemanticHighlighter::new(HighlightConfig::default(), None);
     let modal = CommandPalette::default();
 
-    let render_text = |bytes: &[u8], fonts: &mut FontAtlas, hl: &mut SemanticHighlighter| -> Vec<u32> {
-        let pane = Pane::new_headless(
-            1,
-            SessionBackend::Local {
-                shell: None,
-                cwd: None,
-            },
-            None,
-            20,
-            4,
-            bytes,
-        );
-        let tab = Tab::new(1, 1);
-        let mut panes = HashMap::new();
-        panes.insert(1, pane);
-        let mut buf = vec![0u32; (w * h) as usize];
-        render_frame(
-            &mut buf,
-            w,
-            h,
-            &palette,
-            fonts,
-            metrics,
-            &[tab],
-            0,
-            &panes,
-            &snap,
-            hl,
-            &modal,
-            &SearchState::default(),
-            None,
-            false,
-            4,
-            1.0,
-        );
-        buf
-    };
+    let render_text =
+        |bytes: &[u8], fonts: &mut FontAtlas, hl: &mut SemanticHighlighter| -> Vec<u32> {
+            let pane = Pane::new_headless(
+                1,
+                SessionBackend::Local {
+                    shell: None,
+                    cwd: None,
+                },
+                None,
+                20,
+                4,
+                bytes,
+            );
+            let tab = Tab::new(1, 1);
+            let mut panes = HashMap::new();
+            panes.insert(1, pane);
+            let mut buf = vec![0u32; (w * h) as usize];
+            render_frame(
+                &mut buf,
+                w,
+                h,
+                &palette,
+                fonts,
+                metrics,
+                &[tab],
+                0,
+                &panes,
+                &snap,
+                hl,
+                &modal,
+                &SearchState::default(),
+                None,
+                false,
+                4,
+                1.0,
+            );
+            buf
+        };
 
     let plain_buf = render_text(b"cafe\r\n", &mut fonts, &mut hl);
     let accent_buf = render_text("cafe\u{0301}\r\n".as_bytes(), &mut fonts, &mut hl);
@@ -821,10 +917,18 @@ fn renderer_preserves_combining_marks_and_highlights_ipv6_and_adjacent_ipv4() {
         .map(|(col, (b, _))| (b, col))
         .collect();
     let spans = hl.scan_row(line, &map, &palette);
-    assert!(spans.iter().any(|s| s.kind == RuleKind::IpAddress && s.matched_text == "10.10.10.1"));
-    assert!(spans.iter().any(|s| s.kind == RuleKind::IpAddress && s.matched_text == "10.10.10.2"));
-    assert!(spans.iter().any(|s| s.kind == RuleKind::IpAddress && s.matched_text == "::1"));
-    assert!(spans.iter().any(|s| s.kind == RuleKind::IpAddress && s.matched_text == "2001:db8::1"));
+    assert!(spans
+        .iter()
+        .any(|s| s.kind == RuleKind::IpAddress && s.matched_text == "10.10.10.1"));
+    assert!(spans
+        .iter()
+        .any(|s| s.kind == RuleKind::IpAddress && s.matched_text == "10.10.10.2"));
+    assert!(spans
+        .iter()
+        .any(|s| s.kind == RuleKind::IpAddress && s.matched_text == "::1"));
+    assert!(spans
+        .iter()
+        .any(|s| s.kind == RuleKind::IpAddress && s.matched_text == "2001:db8::1"));
     assert!(spans
         .iter()
         .any(|s| s.kind == RuleKind::Url && s.matched_text == "http://[2001:db8::1]:8080/wsman"));
@@ -1072,7 +1176,8 @@ fn cli_binary_exit_codes_secret_masking_and_cast_text_safety() {
     // 4. `cast-text` infers box/target from header and refuses overwrite without `--force`.
     let cast_tmp = TempDir::new().unwrap();
     let cast_path = cast_tmp.path().join("demo.cast");
-    let mut w = CastWriter::create(cast_path.clone(), 80, 24, "forest dc01 box-1", Local::now()).unwrap();
+    let mut w =
+        CastWriter::create(cast_path.clone(), 80, 24, "forest dc01 box-1", Local::now()).unwrap();
     w.write_output(b"hello world\r\n").unwrap();
     w.finish().unwrap();
 
@@ -1125,8 +1230,12 @@ fn edge_cases_scroll_wsl_confinement_quoting_masking_and_transcript_safety() {
         opt_posix: "/opt/pwn-broker".into(),
         home_posix: "/home/kali/pwn-broker".into(),
     };
-    assert!(wsl_paths.try_posix_to_host(r"C:\Windows\System32").is_none());
-    assert!(wsl_paths.try_posix_to_host(r"\\attacker.example\share").is_none());
+    assert!(wsl_paths
+        .try_posix_to_host(r"C:\Windows\System32")
+        .is_none());
+    assert!(wsl_paths
+        .try_posix_to_host(r"\\attacker.example\share")
+        .is_none());
     assert!(wsl_paths.try_posix_to_host("/tmp/a:b").is_none());
     assert!(wsl_paths
         .posix_to_host(r"C:\Windows\System32")
@@ -1156,7 +1265,10 @@ fn edge_cases_scroll_wsl_confinement_quoting_masking_and_transcript_safety() {
     for (user_val, expected_cmd) in [
         ("$LABEL", r#""corp\\\$LABEL""#),
         ("$(echo BENIGN_SUB)", r#""corp\\\$(echo BENIGN_SUB)""#),
-        (r#"" ; echo BENIGN_BREAK ; #"#, r#""corp\\\" ; echo BENIGN_BREAK ; #""#),
+        (
+            r#"" ; echo BENIGN_BREAK ; #"#,
+            r#""corp\\\" ; echo BENIGN_BREAK ; #""#,
+        ),
         ("`id`", r#""corp\\\`id\`""#),
         (r"\admin", r#""corp\\\\admin""#),
     ] {
@@ -1165,13 +1277,22 @@ fn edge_cases_scroll_wsl_confinement_quoting_masking_and_transcript_safety() {
             ("<User>".to_string(), user_val.to_string()),
         ]);
         let (dq_filled, dq_rem) = fill_placeholders(r#""<Domain>\<User>""#, &vars_dq);
-        assert!(dq_rem.is_empty(), "unexpected unfilled for {user_val}: {dq_rem:?}");
-        assert_eq!(dq_filled, expected_cmd, "bad double-quote escape for {user_val}");
+        assert!(
+            dq_rem.is_empty(),
+            "unexpected unfilled for {user_val}: {dq_rem:?}"
+        );
+        assert_eq!(
+            dq_filled, expected_cmd,
+            "bad double-quote escape for {user_val}"
+        );
 
         // Already-doubled `\\` in the template must not get tripled.
         let (dq2_filled, dq2_rem) = fill_placeholders(r#""<Domain>\\<User>""#, &vars_dq);
         assert!(dq2_rem.is_empty());
-        assert_eq!(dq2_filled, expected_cmd, "bad doubled-backslash escape for {user_val}");
+        assert_eq!(
+            dq2_filled, expected_cmd,
+            "bad doubled-backslash escape for {user_val}"
+        );
     }
 
     // `validate_playbook_root` must reject empty, root, normalized-to-root, relative, and host paths.
@@ -1216,7 +1337,11 @@ fn edge_cases_scroll_wsl_confinement_quoting_masking_and_transcript_safety() {
     let bad_pb_opt = tmp.path().join("bad_pb_opt");
     fs::create_dir_all(bad_pb_opt.join("run")).unwrap();
     fs::create_dir_all(bad_pb_opt.join("tools")).unwrap();
-    fs::write(bad_pb_opt.join("run").join("notes"), "/\nrelative/dir\nC:\\Windows\n").unwrap();
+    fs::write(
+        bad_pb_opt.join("run").join("notes"),
+        "/\nrelative/dir\nC:\\Windows\n",
+    )
+    .unwrap();
     fs::write(
         bad_pb_opt.join("tools").join("installed.toml"),
         "[[tool]]\nname = \"empty\"\nnotes = \"\"\n",
@@ -1240,9 +1365,17 @@ fn edge_cases_scroll_wsl_confinement_quoting_masking_and_transcript_safety() {
         fallback_dir: Some(def_dir),
     };
     #[cfg(target_os = "windows")]
-    let def_argv = vec!["cmd.exe".to_string(), "/C".to_string(), "echo deferred_ok".to_string()];
+    let def_argv = vec![
+        "cmd.exe".to_string(),
+        "/C".to_string(),
+        "echo deferred_ok".to_string(),
+    ];
     #[cfg(not(target_os = "windows"))]
-    let def_argv = vec!["/bin/sh".to_string(), "-c".to_string(), "echo deferred_ok".to_string()];
+    let def_argv = vec![
+        "/bin/sh".to_string(),
+        "-c".to_string(),
+        "echo deferred_ok".to_string(),
+    ];
     let def_pane = Pane::spawn(
         101,
         SessionBackend::Exec {
@@ -1283,12 +1416,18 @@ fn edge_cases_scroll_wsl_confinement_quoting_masking_and_transcript_safety() {
     assert!(!def_cast.with_extension("txt").exists());
     let (done_def, maybe_job) = def_pane.shutdown_and_stop_recording_deferred().unwrap();
     assert_eq!(done_def.cast_path, def_cast);
-    let txt_out = maybe_job.expect("expected deferred TranscriptJob").run().unwrap();
+    let txt_out = maybe_job
+        .expect("expected deferred TranscriptJob")
+        .run()
+        .unwrap();
     assert!(txt_out.is_file());
 
     let vars_tag = BTreeMap::from([("<Pass>".to_string(), "My<SecretTag>123".to_string())]);
     let (tag_filled, tag_rem) = fill_placeholders("nxc smb 10.10.10.161 -p '<Pass>'", &vars_tag);
-    assert!(tag_rem.is_empty(), "must not leak secret tag into remaining: {tag_rem:?}");
+    assert!(
+        tag_rem.is_empty(),
+        "must not leak secret tag into remaining: {tag_rem:?}"
+    );
     assert_eq!(tag_filled, "nxc smb 10.10.10.161 -p 'My<SecretTag>123'");
 
     let real_vars = BTreeMap::from([
@@ -1337,7 +1476,10 @@ fn edge_cases_scroll_wsl_confinement_quoting_masking_and_transcript_safety() {
         address: "127.0.0.1".into(),
         port: 8000,
         base_url: serve::base_url("127.0.0.1", 8000),
-        upload_url_template: format!("{}<filename>", serve::upload_base_url("127.0.0.1", 8000, token)),
+        upload_url_template: format!(
+            "{}<filename>",
+            serve::upload_base_url("127.0.0.1", 8000, token)
+        ),
         offered: serve::offered_files(&offer_dir, &tools_dir, "127.0.0.1", 8000, token),
     };
     let srv_snap = pwn_term::broker::model::BrokerSnapshot {
@@ -1348,8 +1490,16 @@ fn edge_cases_scroll_wsl_confinement_quoting_masking_and_transcript_safety() {
     pal.open_with(PaletteCategory::Serve, &srv_snap, None, false, true, 4444);
     assert_eq!(pal.items.len(), 4);
     for item in &pal.items {
-        assert!(!item.preview.contains("demo%2Bitem"), "leaked encoded token: {}", item.preview);
-        assert!(!item.subtitle.contains("demo%2Bitem"), "leaked encoded token: {}", item.subtitle);
+        assert!(
+            !item.preview.contains("demo%2Bitem"),
+            "leaked encoded token: {}",
+            item.preview
+        );
+        assert!(
+            !item.subtitle.contains("demo%2Bitem"),
+            "leaked encoded token: {}",
+            item.subtitle
+        );
         assert!(!item.preview.contains(token));
         assert!(!item.subtitle.contains(token));
     }
@@ -1393,10 +1543,34 @@ fn edge_cases_scroll_wsl_confinement_quoting_masking_and_transcript_safety() {
 
     // 6. OSC 52 policy gate: Disabled always blocks; FocusedOnly requires focused window + focused pane + <=64 KiB.
     assert!(!osc52_allowed(Osc52Policy::Disabled, true, Some(1), 1, 16));
-    assert!(!osc52_allowed(Osc52Policy::FocusedOnly, false, Some(1), 1, 16));
-    assert!(!osc52_allowed(Osc52Policy::FocusedOnly, true, Some(2), 1, 16));
-    assert!(!osc52_allowed(Osc52Policy::FocusedOnly, true, Some(1), 1, 65_537));
-    assert!(osc52_allowed(Osc52Policy::FocusedOnly, true, Some(1), 1, 65_536));
+    assert!(!osc52_allowed(
+        Osc52Policy::FocusedOnly,
+        false,
+        Some(1),
+        1,
+        16
+    ));
+    assert!(!osc52_allowed(
+        Osc52Policy::FocusedOnly,
+        true,
+        Some(2),
+        1,
+        16
+    ));
+    assert!(!osc52_allowed(
+        Osc52Policy::FocusedOnly,
+        true,
+        Some(1),
+        1,
+        65_537
+    ));
+    assert!(osc52_allowed(
+        Osc52Policy::FocusedOnly,
+        true,
+        Some(1),
+        1,
+        65_536
+    ));
 
     // 7. Recording confinement refuses a `targets` junction/symlink escaping the box root.
     #[cfg(target_os = "windows")]
@@ -1454,7 +1628,9 @@ fn ui_responsive_tabs_inverse_contrast_secret_masking_and_day_cli() {
     use pwn_term::theme::Palette;
     use pwn_term::ui::font::FontAtlas;
     use pwn_term::ui::palette::{is_secret_placeholder, CommandPalette, PlaceholderPrompt};
-    use pwn_term::ui::renderer::{render_frame, SearchState, PANE_HEADER_H, TAB_BAR_H, HORIZON_RULE_H};
+    use pwn_term::ui::renderer::{
+        render_frame, SearchState, HORIZON_RULE_H, PANE_HEADER_H, TAB_BAR_H,
+    };
     use std::collections::{BTreeMap, HashMap};
 
     // 1. Day CLI Truecolor inks must switch to dark-on-light calibrated RGBs (not dark-mode pastel inks).
@@ -1464,11 +1640,26 @@ fn ui_responsive_tabs_inverse_contrast_secret_masking_and_day_cli() {
     let fail_line = day_console.fmt_fail("error");
     let info_line = day_console.fmt_info("note");
     let prompt_line = day_console.fmt_prompt("pwn-term status");
-    assert!(ok_line.contains("38;2;18;114;71m"), "expected Day ok ink, got {ok_line:?}");
-    assert!(warn_line.contains("38;2;136;88;0m"), "expected Day warn ink, got {warn_line:?}");
-    assert!(fail_line.contains("38;2;185;28;46m"), "expected Day fail ink, got {fail_line:?}");
-    assert!(info_line.contains("38;2;22;70;105m"), "expected Day info ink, got {info_line:?}");
-    assert!(prompt_line.contains("38;2;173;61;10m"), "expected Day accent ink, got {prompt_line:?}");
+    assert!(
+        ok_line.contains("38;2;18;114;71m"),
+        "expected Day ok ink, got {ok_line:?}"
+    );
+    assert!(
+        warn_line.contains("38;2;136;88;0m"),
+        "expected Day warn ink, got {warn_line:?}"
+    );
+    assert!(
+        fail_line.contains("38;2;185;28;46m"),
+        "expected Day fail ink, got {fail_line:?}"
+    );
+    assert!(
+        info_line.contains("38;2;22;70;105m"),
+        "expected Day info ink, got {info_line:?}"
+    );
+    assert!(
+        prompt_line.contains("38;2;173;61;10m"),
+        "expected Day accent ink, got {prompt_line:?}"
+    );
 
     // 2. CLI binary: branded clap error (exit 2), recovery hint on missing playbook, and parseable `config` stdout.
     let exe = env!("CARGO_BIN_EXE_pwn-term");
@@ -1479,8 +1670,14 @@ fn ui_responsive_tabs_inverse_contrast_secret_masking_and_day_cli() {
         .unwrap();
     assert_eq!(bad_arg.status.code(), Some(2));
     let bad_err = String::from_utf8_lossy(&bad_arg.stderr);
-    assert!(bad_err.contains("[x]"), "expected branded [x] error: {bad_err}");
-    assert!(bad_err.contains("pwn-term --help"), "expected recovery hint: {bad_err}");
+    assert!(
+        bad_err.contains("[x]"),
+        "expected branded [x] error: {bad_err}"
+    );
+    assert!(
+        bad_err.contains("pwn-term --help"),
+        "expected recovery hint: {bad_err}"
+    );
 
     // Missing required argument preserves `<CAST>` detail in branded `[x]` error (no truncated dangling colon).
     let missing_cast = std::process::Command::new(exe)
@@ -1490,8 +1687,14 @@ fn ui_responsive_tabs_inverse_contrast_secret_masking_and_day_cli() {
         .unwrap();
     assert_eq!(missing_cast.status.code(), Some(2));
     let missing_err = String::from_utf8_lossy(&missing_cast.stderr);
-    assert!(missing_err.contains("[x]"), "expected branded [x]: {missing_err}");
-    assert!(missing_err.contains("<CAST>"), "missing arg detail dropped: {missing_err}");
+    assert!(
+        missing_err.contains("[x]"),
+        "expected branded [x]: {missing_err}"
+    );
+    assert!(
+        missing_err.contains("<CAST>"),
+        "missing arg detail dropped: {missing_err}"
+    );
 
     // `--help` wraps cleanly at <= 94 columns thanks to clap `wrap_help` + `term_width(92)`.
     let help_out = std::process::Command::new(exe)
@@ -1501,7 +1704,11 @@ fn ui_responsive_tabs_inverse_contrast_secret_masking_and_day_cli() {
         .unwrap();
     assert!(help_out.status.success());
     let help_str = String::from_utf8_lossy(&help_out.stdout);
-    let max_help_col = help_str.lines().map(|l| l.chars().count()).max().unwrap_or(0);
+    let max_help_col = help_str
+        .lines()
+        .map(|l| l.chars().count())
+        .max()
+        .unwrap_or(0);
     assert!(
         max_help_col <= 94,
         "expected wrapped help <= 94 cols, got {max_help_col}:\n{help_str}"
@@ -1540,14 +1747,20 @@ fn ui_responsive_tabs_inverse_contrast_secret_masking_and_day_cli() {
     assert_eq!(prompt.display_input(false), "••••••••••");
     assert_eq!(prompt.display_input(true), "S3cretP@ss");
     let masked_pv = prompt.preview_with_reveal(false);
-    assert!(!masked_pv.contains("S3cretP@ss"), "typed secret leaked into preview: {masked_pv}");
+    assert!(
+        !masked_pv.contains("S3cretP@ss"),
+        "typed secret leaked into preview: {masked_pv}"
+    );
     assert!(masked_pv.contains("••••••••"));
     assert!(prompt.preview_with_reveal(true).contains("S3cretP@ss"));
     assert!(prompt.commit_current().is_none()); // advances to <Share>
     assert!(!prompt.is_current_secret());
     prompt.current_input = "SYSVOL".into();
     let masked_after = prompt.preview_with_reveal(false);
-    assert!(!masked_after.contains("S3cretP@ss"), "previously entered secret leaked: {masked_after}");
+    assert!(
+        !masked_after.contains("S3cretP@ss"),
+        "previously entered secret leaked: {masked_after}"
+    );
     assert!(masked_after.contains("SYSVOL"));
     let final_cmd = prompt.commit_current().expect("final command");
     assert!(final_cmd.contains("'S3cretP@ss'"));
@@ -1566,19 +1779,21 @@ fn ui_responsive_tabs_inverse_contrast_secret_masking_and_day_cli() {
         works_on: vec![],
         note: String::new(),
     });
-    revealed_snap.playbooks.push(pwn_term::broker::model::PlaybookEntry {
-        name: "demo".into(),
-        rel: "demo.md".into(),
-        title: "Demo".into(),
-        package: "test".into(),
-        file_host: PathBuf::from("demo.md"),
-        placeholders: vec!["<Pass>".into(), "<Token>".into()],
-        body_lines: vec![],
-        commands: vec![pwn_term::broker::model::PlaybookCommand {
-            section: "Auth".into(),
-            command: "tool -p '<Pass>' -t '<Token>'".into(),
-        }],
-    });
+    revealed_snap
+        .playbooks
+        .push(pwn_term::broker::model::PlaybookEntry {
+            name: "demo".into(),
+            rel: "demo.md".into(),
+            title: "Demo".into(),
+            package: "test".into(),
+            file_host: PathBuf::from("demo.md"),
+            placeholders: vec!["<Pass>".into(), "<Token>".into()],
+            body_lines: vec![],
+            commands: vec![pwn_term::broker::model::PlaybookCommand {
+                section: "Auth".into(),
+                command: "tool -p '<Pass>' -t '<Token>'".into(),
+            }],
+        });
     let mut rev_pal = CommandPalette {
         open: true,
         active_playbook: Some("demo.md".into()),
@@ -1620,8 +1835,16 @@ fn ui_responsive_tabs_inverse_contrast_secret_masking_and_day_cli() {
     rev_pal.reveal_secrets = false;
     rev_pal.rebuild(&revealed_snap, None, false, true, 4444);
     for row in &rev_pal.items {
-        assert!(!row.title.contains("AutofillSecret99"), "stale revealed title: {}", row.title);
-        assert!(!row.preview.contains("AutofillSecret99"), "stale revealed preview: {}", row.preview);
+        assert!(
+            !row.title.contains("AutofillSecret99"),
+            "stale revealed title: {}",
+            row.title
+        );
+        assert!(
+            !row.preview.contains("AutofillSecret99"),
+            "stale revealed preview: {}",
+            row.preview
+        );
     }
 
     // 4. Inverse-video cell must NOT receive incompatible semantic highlight fg/bg colors.
@@ -1631,7 +1854,10 @@ fn ui_responsive_tabs_inverse_contrast_secret_masking_and_day_cli() {
     let mut hl = SemanticHighlighter::new(HighlightConfig::default(), None);
     let inv_pane = Pane::new_headless(
         1,
-        SessionBackend::Local { shell: None, cwd: None },
+        SessionBackend::Local {
+            shell: None,
+            cwd: None,
+        },
         Some("dc01".into()),
         60,
         10,
@@ -1676,7 +1902,10 @@ fn ui_responsive_tabs_inverse_contrast_secret_masking_and_day_cli() {
         }
     }
     assert!(saw_inv_bg, "expected inverse background pixels on row 0");
-    assert!(!saw_warn_ink, "inverse cell must not be overlaid with low-contrast semantic ink");
+    assert!(
+        !saw_warn_ink,
+        "inverse cell must not be overlaid with low-contrast semantic ink"
+    );
 
     // 5. Narrow 800px 4-tab layout keeps active 4th tab visible; 8 tabs adds `+{hidden}` pill.
     let mut four_panes = HashMap::new();
@@ -1684,7 +1913,10 @@ fn ui_responsive_tabs_inverse_contrast_secret_masking_and_day_cli() {
     for i in 0..4u64 {
         let p = Pane::new_headless(
             i + 1,
-            SessionBackend::Local { shell: None, cwd: None },
+            SessionBackend::Local {
+                shell: None,
+                cwd: None,
+            },
             Some(format!("box{i}")),
             60,
             10,
@@ -1758,7 +1990,10 @@ fn ui_responsive_tabs_inverse_contrast_secret_masking_and_day_cli() {
     for i in 4..8u64 {
         let p = Pane::new_headless(
             i + 1,
-            SessionBackend::Local { shell: None, cwd: None },
+            SessionBackend::Local {
+                shell: None,
+                cwd: None,
+            },
             Some(format!("box{i}")),
             60,
             10,
@@ -1793,7 +2028,10 @@ fn ui_responsive_tabs_inverse_contrast_secret_masking_and_day_cli() {
         "active tab 6 must remain visible inside overflow window: {:?}",
         hit_many.tabs
     );
-    assert!(hit_many.tab_overflow_btn.is_some(), "expected +N overflow pill");
+    assert!(
+        hit_many.tab_overflow_btn.is_some(),
+        "expected +N overflow pill"
+    );
 
     // Exercise each side of the compact label breakpoints with fractional DPI.
     for (logical, scale, theme, highlights) in [
@@ -1854,7 +2092,10 @@ fn ui_responsive_tabs_inverse_contrast_secret_masking_and_day_cli() {
     // `search_focus_bg`, and sits cleanly below the pane header row.
     let p_left = Pane::new_headless(
         10,
-        SessionBackend::Local { shell: None, cwd: None },
+        SessionBackend::Local {
+            shell: None,
+            cwd: None,
+        },
         Some("dc01".into()),
         40,
         10,
@@ -1862,7 +2103,10 @@ fn ui_responsive_tabs_inverse_contrast_secret_masking_and_day_cli() {
     );
     let p_right = Pane::new_headless(
         11,
-        SessionBackend::Local { shell: None, cwd: None },
+        SessionBackend::Local {
+            shell: None,
+            cwd: None,
+        },
         Some("dc01".into()),
         40,
         10,
@@ -1942,7 +2186,10 @@ fn ui_responsive_tabs_inverse_contrast_secret_masking_and_day_cli() {
             pid,
             Pane::new_headless(
                 pid,
-                SessionBackend::Local { shell: None, cwd: None },
+                SessionBackend::Local {
+                    shell: None,
+                    cwd: None,
+                },
                 None,
                 20,
                 10,
@@ -1984,7 +2231,11 @@ fn ui_responsive_tabs_inverse_contrast_secret_masking_and_day_cli() {
                 }
             }
         }
-        assert_eq!(bleed, 0, "search bar bled {bleed}px into sibling pane {}", sib.pane_id);
+        assert_eq!(
+            bleed, 0,
+            "search bar bled {bleed}px into sibling pane {}",
+            sib.pane_id
+        );
     }
     let mut mid_overlay = 0usize;
     for y in mid_info.grid_rect.y..(mid_info.grid_rect.y + mid_info.grid_rect.h) {
@@ -1994,5 +2245,8 @@ fn ui_responsive_tabs_inverse_contrast_secret_masking_and_day_cli() {
             }
         }
     }
-    assert!(mid_overlay > 0, "expected compact search bar rendered inside narrow middle pane");
+    assert!(
+        mid_overlay > 0,
+        "expected compact search bar rendered inside narrow middle pane"
+    );
 }

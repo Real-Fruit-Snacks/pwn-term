@@ -626,7 +626,10 @@ mod tests {
         while pane.is_alive() && Instant::now() < deadline {
             thread::sleep(Duration::from_millis(25));
         }
-        assert!(!pane.is_alive(), "pane must mark dead promptly after child exits");
+        assert!(
+            !pane.is_alive(),
+            "pane must mark dead promptly after child exits"
+        );
         // Give reader thread a moment to finalize transcript
         let txt_path = cast_path.with_extension("txt");
         let txt_deadline = Instant::now() + Duration::from_secs(2);
@@ -634,6 +637,9 @@ mod tests {
             thread::sleep(Duration::from_millis(25));
         }
         assert!(cast_path.is_file(), "cast file must exist");
-        assert!(txt_path.is_file(), "transcript .txt must be rendered on child exit");
+        assert!(
+            txt_path.is_file(),
+            "transcript .txt must be rendered on child exit"
+        );
     }
 }

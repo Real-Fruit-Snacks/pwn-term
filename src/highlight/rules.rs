@@ -268,7 +268,10 @@ impl CompiledRule {
 }
 
 /// Build the full priority-ordered rule set incorporating live `pwn-broker` targets & VPN IP.
-pub fn compile_rules(cfg: &HighlightConfig, snapshot: Option<&BrokerSnapshot>) -> Vec<CompiledRule> {
+pub fn compile_rules(
+    cfg: &HighlightConfig,
+    snapshot: Option<&BrokerSnapshot>,
+) -> Vec<CompiledRule> {
     let mut rules = Vec::new();
 
     if let Some(snap) = snapshot {

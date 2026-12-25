@@ -14,8 +14,14 @@ pub fn cast_path(folder: &Path, now: DateTime<Local>) -> PathBuf {
     let stem = now.format("%Y-%m-%d_%H%M").to_string();
     let mut name = stem.clone();
     let mut n = 1u32;
-    while folder.join(format!("{name}.cast")).symlink_metadata().is_ok()
-        || folder.join(format!("{name}.txt")).symlink_metadata().is_ok()
+    while folder
+        .join(format!("{name}.cast"))
+        .symlink_metadata()
+        .is_ok()
+        || folder
+            .join(format!("{name}.txt"))
+            .symlink_metadata()
+            .is_ok()
     {
         n += 1;
         name = format!("{stem}-{n}");
@@ -258,10 +264,18 @@ mod tests {
         let p1 = cast_path(tmp.path(), now);
         fs::write(&p1, b"").unwrap();
         let p2 = cast_path(tmp.path(), now);
-        assert!(p2.file_name().unwrap().to_string_lossy().ends_with("-2.cast"));
+        assert!(p2
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .ends_with("-2.cast"));
         fs::write(p2.with_extension("txt"), b"").unwrap();
         let p3 = cast_path(tmp.path(), now);
-        assert!(p3.file_name().unwrap().to_string_lossy().ends_with("-3.cast"));
+        assert!(p3
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .ends_with("-3.cast"));
     }
 
     #[test]
@@ -283,7 +297,8 @@ mod tests {
     fn writes_valid_asciicast_v3_and_handles_split_utf8() {
         let tmp = TempDir::new().unwrap();
         let path = tmp.path().join("test.cast");
-        let mut w = CastWriter::create(path.clone(), 120, 36, "forest dc01 box-1", Local::now()).unwrap();
+        let mut w =
+            CastWriter::create(path.clone(), 120, 36, "forest dc01 box-1", Local::now()).unwrap();
         w.write_output(&[b'h', b'i', b' ', 0xE2, 0x94]).unwrap();
         w.write_output(&[0x80, b'\r', b'\n']).unwrap();
         w.write_resize(100, 30).unwrap();

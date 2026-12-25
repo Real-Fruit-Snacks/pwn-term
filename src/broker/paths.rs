@@ -18,9 +18,7 @@ pub fn is_safe_path_component(seg: &str) -> bool {
         && !seg.contains('\\')
         && !seg.contains(':')
         && !seg.contains('\0')
-        && seg
-            .chars()
-            .all(|c| !c.is_control())
+        && seg.chars().all(|c| !c.is_control())
 }
 
 fn sanitize_distro(raw: &str) -> String {
@@ -57,12 +55,20 @@ impl BrokerPaths {
         let opt_cfg = opt_override
             .map(PathBuf::from)
             .or_else(|| config.broker.opt_path.clone())
-            .or_else(|| std::env::var_os("PWN_BROKER_OPT").filter(|v| !v.is_empty()).map(PathBuf::from));
+            .or_else(|| {
+                std::env::var_os("PWN_BROKER_OPT")
+                    .filter(|v| !v.is_empty())
+                    .map(PathBuf::from)
+            });
 
         let home_cfg = home_override
             .map(PathBuf::from)
             .or_else(|| config.broker.home_path.clone())
-            .or_else(|| std::env::var_os("PWN_BROKER_HOME").filter(|v| !v.is_empty()).map(PathBuf::from));
+            .or_else(|| {
+                std::env::var_os("PWN_BROKER_HOME")
+                    .filter(|v| !v.is_empty())
+                    .map(PathBuf::from)
+            });
 
         #[cfg(target_os = "windows")]
         {
@@ -103,7 +109,11 @@ impl BrokerPaths {
                         format!("/home/{user}/pwn-broker")
                     };
                     let mut h = wsl_root.clone();
-                    for seg in hp.trim_start_matches('/').split('/').filter(|s| !s.is_empty()) {
+                    for seg in hp
+                        .trim_start_matches('/')
+                        .split('/')
+                        .filter(|s| !s.is_empty())
+                    {
                         h.push(seg);
                     }
                     (h, hp)
