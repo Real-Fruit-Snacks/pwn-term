@@ -4,7 +4,7 @@ use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::term::cell::Flags as CellFlags;
 use alacritty_terminal::vte::ansi::{Color as VteColor, CursorShape, NamedColor};
 
-use super::{scaled_f32, scaled_i32, scaled_u32, PaneRenderInfo, PANE_HEADER_H};
+use super::{scaled_f32, scaled_i32, scaled_u32, PaneRenderInfo, TextCursor, PANE_HEADER_H};
 use crate::broker::model::BrokerSnapshot;
 use crate::highlight::{HighlightSpan, SemanticHighlighter};
 use crate::record::format_duration;
@@ -196,12 +196,22 @@ pub(super) fn render_pane(
 
     canvas.reset_clip();
 
+    let text_cursor = TextCursor {
+        rect: Rect {
+            x: grid_rect.x + grid.cursor_col as u32 * metrics.cell_w,
+            y: grid_rect.y + grid.cursor_row.min(grid.rows.max(1) - 1) as u32 * metrics.cell_h,
+            w: metrics.cell_w,
+            h: metrics.cell_h,
+        },
+        font_px: metrics.font_px,
+    };
     (
         PaneRenderInfo {
             pane_id: pane.id,
             outer,
             grid_rect,
             row_highlights,
+            text_cursor,
         },
         total_search_matches,
     )

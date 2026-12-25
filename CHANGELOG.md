@@ -14,6 +14,8 @@ All notable changes to `pwn-term` are documented in this file.
 - Watching pwn-broker is much lighter. Playbooks are read again only when they change,
   one helper replaces the `wsl.exe` calls made on every refresh, and Linux no longer
   starts `ip`.
+- Input methods work: Japanese, Chinese, Korean and other composed text can be typed in
+  the terminal, the search bar and the palette.
 
 ## 0.1.0 (2026-12-18)
 

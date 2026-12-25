@@ -21,7 +21,7 @@ use pwn_term::terminal::Pane;
 use pwn_term::theme::{Palette, Rgb, ThemeKind};
 use pwn_term::ui::font::FontAtlas;
 use pwn_term::ui::palette::{CommandPalette, PaletteAction, PaletteCategory, PlaceholderPrompt};
-use pwn_term::ui::renderer::{render_frame, SearchState, Toast, ToastKind};
+use pwn_term::ui::renderer::{render_frame, render_preedit, SearchState, Toast, ToastKind};
 
 fn build_fixture() -> (TempDir, BrokerPaths) {
     let tmp = TempDir::new().unwrap();
@@ -2277,4 +2277,124 @@ fn ui_responsive_tabs_inverse_contrast_secret_masking_and_day_cli() {
         mid_overlay > 0,
         "expected compact search bar rendered inside narrow middle pane"
     );
+}
+
+#[test]
+fn composed_text_is_drawn_and_inserted_at_the_input_that_has_the_keyboard() {
+    let (w, h) = (900u32, 600u32);
+    let palette = ThemeKind::CycloramaDawn.palette();
+    let mut fonts = FontAtlas::new(None);
+    let metrics = fonts.cell_metrics(16.0, 1.25);
+    let snap = pwn_term::broker::model::BrokerSnapshot::default();
+    let mut hl = SemanticHighlighter::new(HighlightConfig::default(), None);
+    // `?25l` hides the cursor, as full-screen programs do. Composed text still needs a place.
+    let pane = Pane::new_headless(
+        1,
+        SessionBackend::Local {
+            shell: None,
+            cwd: None,
+        },
+        None,
+        40,
+        10,
+        b"one\r\nabc\x1b[?25l",
+    );
+    let panes = HashMap::from([(1, pane)]);
+    let tab = Tab::new(1, 1);
+    let mut frame = |modal: &CommandPalette, search: &SearchState, fonts: &mut FontAtlas| {
+        let mut buf = vec![0u32; (w * h) as usize];
+        let hit = render_frame(
+            &mut buf,
+            w,
+            h,
+            &palette,
+            fonts,
+            metrics,
+            std::slice::from_ref(&tab),
+            0,
+            &panes,
+            &snap,
+            &mut hl,
+            modal,
+            search,
+            None,
+            false,
+            4,
+            1.0,
+        );
+        let cursor = hit.text_cursor.expect("typed text always has a place");
+        (buf, cursor, hit)
+    };
+
+    let mut modal = CommandPalette::default();
+    let mut search = SearchState::default();
+    let (terminal, in_pane, hit) = frame(&modal, &search, &mut fonts);
+    let grid = hit.panes[0].grid_rect;
+    assert_eq!(in_pane.rect.x, grid.x + 3 * metrics.cell_w);
+    assert_eq!(in_pane.rect.y, grid.y + metrics.cell_h);
+
+    search.open = true;
+    let (_, in_empty_search, _) = frame(&modal, &search, &mut fonts);
+    search.query = "nmap".into();
+    let (_, in_search, _) = frame(&modal, &search, &mut fonts);
+    assert_ne!(in_empty_search.rect, in_pane.rect);
+    assert!(in_search.rect.x > in_empty_search.rect.x);
+
+    // The palette is on top of the search bar and takes the text first.
+    modal.open_with(PaletteCategory::All, &snap, None, false, true, 4444);
+    let (_, in_palette, _) = frame(&modal, &search, &mut fonts);
+    assert_ne!(in_palette.rect, in_search.rect);
+    assert!(modal.type_text("né\r\n日本"));
+    assert_eq!(modal.query, "né日本");
+    assert!(!modal.type_text("\u{7f}"));
+    let (_, after_typing, _) = frame(&modal, &search, &mut fonts);
+    assert!(after_typing.rect.x > in_palette.rect.x);
+
+    // A prompt takes the text instead of the search, and says when it is a secret.
+    let mut prompt = PlaceholderPrompt {
+        raw_template: "login <User> <Pass>".into(),
+        real_vars: Default::default(),
+        display_vars: Default::default(),
+        pending: vec!["<User>".into(), "<Pass>".into()],
+        index: 0,
+        values: Default::default(),
+        current_input: String::new(),
+    };
+    modal.placeholder_prompt = Some(prompt.clone());
+    assert!(!modal.masks_typing());
+    assert!(!modal.type_text("ü"));
+    assert_eq!(
+        modal.placeholder_prompt.as_ref().unwrap().current_input,
+        "ü"
+    );
+    assert_eq!(modal.query, "né日本");
+    prompt.index = 1;
+    modal.placeholder_prompt = Some(prompt);
+    assert!(modal.masks_typing());
+    let (_, in_prompt, _) = frame(&modal, &search, &mut fonts);
+    assert_ne!(in_prompt.rect, after_typing.rect);
+
+    // Composed text changes pixels in its own line only, also when it is wider than the window.
+    let mut draw = |text: &str, caret| {
+        let mut buf = terminal.clone();
+        render_preedit(
+            &mut buf, w, h, &palette, &mut fonts, &in_pane, text, caret, 1.0,
+        );
+        let changed: Vec<u32> = (0..w * h)
+            .filter(|&i| buf[i as usize] != terminal[i as usize])
+            .collect();
+        for i in &changed {
+            let y = i / w;
+            assert!(y >= in_pane.rect.y && y < in_pane.rect.y + in_pane.rect.h);
+        }
+        (changed.iter().map(|i| i % w).min(), changed.len())
+    };
+    assert_eq!(draw("", None), (None, 0));
+    let (left, without_caret) = draw("にほん", None);
+    assert_eq!(left, Some(in_pane.rect.x));
+    let (_, with_caret) = draw("にほん", Some(0));
+    assert_ne!(with_caret, 0);
+    assert_ne!(without_caret, 0);
+    let (left, _) = draw(&"日本語".repeat(200), Some(3));
+    assert_eq!(left, Some(0));
 }

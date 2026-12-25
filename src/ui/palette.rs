@@ -265,6 +265,28 @@ impl CommandPalette {
         self.reveal_secrets = false;
     }
 
+    /// Add typed text to the prompt or, without one, to the search. Returns whether the
+    /// search changed, so that the results need a rebuild.
+    pub fn type_text(&mut self, text: &str) -> bool {
+        let typed = text.chars().filter(|c| !c.is_control());
+        if let Some(prompt) = self.placeholder_prompt.as_mut() {
+            prompt.current_input.extend(typed);
+            return false;
+        }
+        let before = self.query.len();
+        self.query.extend(typed);
+        self.query.len() != before
+    }
+
+    /// Whether what is typed now is a secret to show as dots.
+    pub fn masks_typing(&self) -> bool {
+        !self.reveal_secrets
+            && self
+                .placeholder_prompt
+                .as_ref()
+                .is_some_and(PlaceholderPrompt::is_current_secret)
+    }
+
     pub fn move_selection(&mut self, delta: isize) {
         if self.items.is_empty() {
             self.selected = 0;

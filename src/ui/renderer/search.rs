@@ -1,7 +1,7 @@
 //! Search bar over the focused pane.
 
 use super::text::tail_slice_for_width;
-use super::{scaled_f32, scaled_i32, scaled_u32, SearchState};
+use super::{scaled_f32, scaled_i32, scaled_u32, SearchState, TextCursor};
 use crate::terminal::layout::Rect;
 use crate::theme::Palette;
 use crate::ui::canvas::Canvas;
@@ -18,14 +18,14 @@ pub(super) fn render_search_bar(
     search: &SearchState,
     match_count: usize,
     scale: f64,
-) {
+) -> Option<TextCursor> {
     // Strictly contain the search bar inside the focused pane's grid so even triple-split
     // 480px windows never overlap a sibling pane.
     let margin = scaled_i32(6, scale).min((anchor.w as i32) / 10);
     let max_in_pane = (anchor.w as i32 - margin * 2).max(0);
     let bw = scaled_i32(340, scale).min(max_in_pane);
     if bw < scaled_i32(48, scale) {
-        return;
+        return None;
     }
     // Snap bar height cleanly to 2 terminal cell rows (clamped) so its bottom edge aligns with
     // row boundaries rather than cutting mid-glyph across row 2.
@@ -134,16 +134,16 @@ pub(super) fn render_search_bar(
     } else {
         text_x
     };
+    let caret_x = if search.query.is_empty() {
+        text_x
+    } else {
+        (q_end + 2).min(text_max - caret_w)
+    };
+    let caret_y = by + scaled_i32(7, scale);
+    let caret_h = bh - scaled_i32(14, scale);
     if !search.query.is_empty() {
         if text_avail >= caret_w {
-            let caret_x = (q_end + 2).min(text_max - caret_w);
-            canvas.fill_rect(
-                caret_x,
-                by + scaled_i32(7, scale),
-                caret_w,
-                bh - scaled_i32(14, scale),
-                palette.beacon_ink,
-            );
+            canvas.fill_rect(caret_x, caret_y, caret_w, caret_h, palette.beacon_ink);
         }
         canvas.draw_text(
             fonts,
@@ -161,4 +161,13 @@ pub(super) fn render_search_bar(
         );
     }
     canvas.reset_clip();
+    Some(TextCursor {
+        rect: Rect {
+            x: caret_x.max(0) as u32,
+            y: caret_y.max(0) as u32,
+            w: caret_w as u32,
+            h: caret_h.max(1) as u32,
+        },
+        font_px: sz_txt,
+    })
 }

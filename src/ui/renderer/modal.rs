@@ -1,7 +1,8 @@
 //! Command palette and its placeholder prompt.
 
 use super::text::{tail_slice_for_width, wrap_mono_lines};
-use super::{scaled_f32, scaled_i32, scaled_u32};
+use super::{scaled_f32, scaled_i32, scaled_u32, TextCursor};
+use crate::terminal::layout::Rect;
 use crate::theme::{Palette, Rgb};
 use crate::ui::canvas::Canvas;
 use crate::ui::font::{FontAtlas, FontFace};
@@ -19,7 +20,7 @@ struct ModalBox {
     scale: f64,
 }
 
-/// Draw the palette and return how many result rows fit.
+/// Draw the palette. Returns how many result rows fit and where typed text appears.
 pub(super) fn render_palette_modal(
     canvas: &mut Canvas<'_>,
     fonts: &mut FontAtlas,
@@ -28,7 +29,7 @@ pub(super) fn render_palette_modal(
     height: u32,
     modal: &CommandPalette,
     scale: f64,
-) -> usize {
+) -> (usize, TextCursor) {
     // Dim backdrop
     canvas.fill_rect_alpha(
         0,
@@ -87,20 +88,45 @@ pub(super) fn render_palette_modal(
         scale,
     };
     if let Some(prompt) = &modal.placeholder_prompt {
-        render_placeholder_prompt(canvas, fonts, palette, prompt, modal.reveal_secrets, &area);
-        return 1;
+        let text_cursor =
+            render_placeholder_prompt(canvas, fonts, palette, prompt, modal.reveal_secrets, &area);
+        return (1, text_cursor);
     }
 
     let hint_y = my + scaled_i32(44, scale) + scaled_i32(6, scale);
     let list_top = hint_y + scaled_i32(22, scale);
     let preview_h = scaled_i32(60, scale);
     let list_bottom = my + mh - preview_h - scaled_i32(10, scale);
-    render_query_row(canvas, fonts, palette, modal, &area);
+    let text_cursor = render_query_row(canvas, fonts, palette, modal, &area);
     render_hint_row(canvas, fonts, palette, modal, &area, hint_y);
     let max_rows = render_results(canvas, fonts, palette, modal, &area, list_top, list_bottom);
     let preview_y = my + mh - preview_h - scaled_i32(4, scale);
     render_preview(canvas, fonts, palette, modal, &area, preview_y);
-    max_rows
+    (max_rows, text_cursor)
+}
+
+/// Draw the caret of a one-line input that starts at `y` and is `h` high.
+fn draw_caret(
+    canvas: &mut Canvas<'_>,
+    palette: &Palette,
+    area: &ModalBox,
+    x: i32,
+    y: i32,
+    h: i32,
+    font_px: f32,
+) -> TextCursor {
+    let y = y + scaled_i32(7, area.scale);
+    let h = h - scaled_i32(14, area.scale);
+    canvas.fill_rect(x, y, area.caret_w, h, palette.beacon_ink);
+    TextCursor {
+        rect: Rect {
+            x: x.max(0) as u32,
+            y: y.max(0) as u32,
+            w: area.caret_w as u32,
+            h: h.max(1) as u32,
+        },
+        font_px,
+    }
 }
 
 /// Inline placeholder fill mode (when a playbook command still has `<Placeholder>`).
@@ -111,7 +137,7 @@ fn render_placeholder_prompt(
     prompt: &PlaceholderPrompt,
     reveal_secrets: bool,
     area: &ModalBox,
-) {
+) -> TextCursor {
     let ModalBox {
         mx,
         my,
@@ -222,13 +248,8 @@ fn render_placeholder_prompt(
         palette.fg,
         in_max,
     );
-    canvas.fill_rect(
-        (in_end + 2).min(in_max - caret_w),
-        iy + scaled_i32(7, scale),
-        caret_w,
-        ih - scaled_i32(14, scale),
-        palette.beacon_ink,
-    );
+    let caret_x = (in_end + 2).min(in_max - caret_w);
+    let text_cursor = draw_caret(canvas, palette, area, caret_x, iy, ih, input_sz);
 
     // Width-aware hint line so Enter/Esc instructions never clip at minimum width
     let hint_sz = scaled_f32(11.0, scale);
@@ -300,6 +321,7 @@ fn render_placeholder_prompt(
             pv_max_x,
         );
     }
+    text_cursor
 }
 
 /// The search input at the top.
@@ -309,7 +331,7 @@ fn render_query_row(
     palette: &Palette,
     modal: &CommandPalette,
     area: &ModalBox,
-) {
+) -> TextCursor {
     let ModalBox {
         mx,
         my,
@@ -361,13 +383,7 @@ fn render_query_row(
     let q_max_x = mx + mw - scaled_i32(24, scale);
     if modal.query.is_empty() {
         // Draw caret at start of empty input before placeholder hint
-        canvas.fill_rect(
-            q_start_x,
-            q_y + scaled_i32(7, scale),
-            caret_w,
-            q_h - scaled_i32(14, scale),
-            palette.beacon_ink,
-        );
+        let text_cursor = draw_caret(canvas, palette, area, q_start_x, q_y, q_h, q_sz);
         let placeholder = if mw >= scaled_i32(540, scale) {
             "Search @targets  #creds  ?playbooks  /serve  >actions ..."
         } else {
@@ -383,6 +399,7 @@ fn render_query_row(
             palette.fg_dim,
             q_max_x,
         );
+        text_cursor
     } else {
         let q_avail = (q_max_x - q_start_x - caret_w - 4).max(16);
         let shown_q =
@@ -397,13 +414,8 @@ fn render_query_row(
             palette.fg,
             q_max_x,
         );
-        canvas.fill_rect(
-            (q_end + 2).min(q_max_x - caret_w),
-            q_y + scaled_i32(7, scale),
-            caret_w,
-            q_h - scaled_i32(14, scale),
-            palette.beacon_ink,
-        );
+        let caret_x = (q_end + 2).min(q_max_x - caret_w);
+        draw_caret(canvas, palette, area, caret_x, q_y, q_h, q_sz)
     }
 }
 

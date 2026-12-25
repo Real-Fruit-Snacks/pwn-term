@@ -16,11 +16,11 @@ use alacritty_terminal::index::Side;
 use alacritty_terminal::selection::SelectionType;
 use softbuffer::{Context as SoftContext, Surface};
 use winit::application::ApplicationHandler;
-use winit::dpi::LogicalSize;
-use winit::event::{ElementState, KeyEvent, MouseButton, MouseScrollDelta, WindowEvent};
+use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
+use winit::event::{ElementState, Ime, KeyEvent, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
-use winit::window::{Window, WindowAttributes, WindowId};
+use winit::window::{ImePurpose, Window, WindowAttributes, WindowId};
 
 use crate::broker::model::shell_single_quote;
 use crate::broker::paths::BrokerPaths;
@@ -37,8 +37,8 @@ use crate::theme::{Palette, ThemeKind};
 use crate::ui::font::{CellMetrics, FontAtlas};
 use crate::ui::palette::{CommandPalette, PaletteAction, PaletteCategory, PlaceholderPrompt};
 use crate::ui::renderer::{
-    render_frame, scaled_u32, FrameHitMap, SearchState, Toast, ToastKind, HORIZON_RULE_H,
-    PANE_HEADER_H, STATUS_HUD_H, TAB_BAR_H,
+    render_frame, render_preedit, scaled_u32, FrameHitMap, SearchState, Toast, ToastKind,
+    HORIZON_RULE_H, PANE_HEADER_H, STATUS_HUD_H, TAB_BAR_H,
 };
 
 const TOAST_DURATION: Duration = Duration::from_secs(4);
@@ -111,6 +111,10 @@ struct PwnTermApp {
     search: SearchState,
     toast: Option<Toast>,
     hit_map: FrameHitMap,
+    /// Text an input method is composing, and the caret's byte offset in it.
+    preedit: Option<(String, Option<usize>)>,
+    /// Where the input method was last told to put its candidate window.
+    ime_area: Option<Rect>,
 
     modifiers: ModifiersState,
     mouse_pos: (f64, f64),
@@ -165,6 +169,8 @@ impl PwnTermApp {
             search: SearchState::default(),
             toast: None,
             hit_map: FrameHitMap::default(),
+            preedit: None,
+            ime_area: None,
             modifiers: ModifiersState::empty(),
             mouse_pos: (0.0, 0.0),
             dragging_pane: None,
@@ -777,6 +783,10 @@ impl PwnTermApp {
         if event.state != ElementState::Pressed {
             return;
         }
+        // The input method took this key and sends the text it makes from it.
+        if event.logical_key == Key::Named(NamedKey::Process) {
+            return;
+        }
         let ctrl = self.modifiers.control_key();
         let shift = self.modifiers.shift_key();
         let alt = self.modifiers.alt_key();
@@ -1020,6 +1030,40 @@ impl PwnTermApp {
         }
     }
 
+    fn handle_ime(&mut self, event: Ime) {
+        match event {
+            Ime::Enabled => self.ime_area = None,
+            Ime::Preedit(text, caret) => {
+                self.preedit = (!text.is_empty()).then(|| (text, caret.map(|(start, _)| start)));
+            }
+            Ime::Commit(text) => {
+                self.preedit = None;
+                self.insert_composed_text(&text);
+            }
+            Ime::Disabled => self.preedit = None,
+        }
+        self.request_redraw();
+    }
+
+    /// Put finished input method text where typed keys would go.
+    fn insert_composed_text(&mut self, text: &str) {
+        if self.command_palette.open {
+            if self.command_palette.type_text(text) {
+                self.rebuild_palette();
+            }
+        } else if self.search.open {
+            self.search
+                .query
+                .extend(text.chars().filter(|c| !c.is_control()));
+            self.search.active_match = 0;
+        } else if let Some(pane) = self.active_pane() {
+            let typed: String = text.chars().filter(|c| !c.is_control()).collect();
+            pane.scroll_to_bottom();
+            pane.clear_selection();
+            pane.write_bytes(typed.as_bytes());
+        }
+    }
+
     fn handle_split_arrow(&mut self, dx: i32, dy: i32, resize: bool) {
         let ws = self.workspace_rect();
         if let Some(tab) = self.tabs.get_mut(self.active_tab) {
@@ -1079,11 +1123,7 @@ impl PwnTermApp {
                 }
                 _ => {
                     if let Some(txt) = event.text.as_deref() {
-                        if let Some(prompt) = self.command_palette.placeholder_prompt.as_mut() {
-                            for ch in txt.chars().filter(|c| !c.is_control()) {
-                                prompt.current_input.push(ch);
-                            }
-                        }
+                        self.command_palette.type_text(txt);
                     }
                 }
             }
@@ -1137,12 +1177,7 @@ impl PwnTermApp {
                     is_altgr || (!self.modifiers.control_key() && !self.modifiers.alt_key());
                 if allow_text {
                     if let Some(txt) = event.text.as_deref() {
-                        let mut changed = false;
-                        for ch in txt.chars().filter(|c| !c.is_control()) {
-                            self.command_palette.query.push(ch);
-                            changed = true;
-                        }
-                        if changed {
+                        if self.command_palette.type_text(txt) {
                             self.rebuild_palette();
                         }
                     }
@@ -1540,7 +1575,37 @@ impl PwnTermApp {
             self.config.window.padding_px,
             self.scale_factor,
         );
+        if let (Some((text, caret)), Some(cursor)) = (&self.preedit, &hit.text_cursor) {
+            // A composed secret is hidden like a typed one.
+            let (shown, caret) = if self.command_palette.open && self.command_palette.masks_typing()
+            {
+                ("•".repeat(text.chars().count()), None)
+            } else {
+                (text.clone(), *caret)
+            };
+            render_preedit(
+                &mut buffer,
+                sz.width,
+                sz.height,
+                &self.palette,
+                &mut self.fonts,
+                cursor,
+                &shown,
+                caret,
+                self.scale_factor,
+            );
+        }
         let _ = buffer.present();
+        let ime_area = hit.text_cursor.map(|cursor| cursor.rect);
+        if ime_area != self.ime_area {
+            if let (Some(window), Some(area)) = (&self.window, ime_area) {
+                window.set_ime_cursor_area(
+                    PhysicalPosition::new(area.x, area.y),
+                    PhysicalSize::new(area.w, area.h),
+                );
+            }
+            self.ime_area = ime_area;
+        }
         if hit.palette_visible_rows > 0 {
             self.command_palette.visible_rows = hit.palette_visible_rows;
         }
@@ -1575,6 +1640,8 @@ impl ApplicationHandler<AppEvent> for PwnTermApp {
             }
         };
         self.scale_factor = window.scale_factor();
+        window.set_ime_allowed(true);
+        window.set_ime_purpose(ImePurpose::Terminal);
 
         let soft_ctx = match SoftContext::new(Arc::clone(&window)) {
             Ok(c) => c,
@@ -1705,6 +1772,9 @@ impl ApplicationHandler<AppEvent> for PwnTermApp {
             }
             WindowEvent::KeyboardInput { event, .. } => {
                 self.handle_key(event, event_loop);
+            }
+            WindowEvent::Ime(event) => {
+                self.handle_ime(event);
             }
             WindowEvent::CursorMoved { position, .. } => {
                 self.handle_cursor_moved(position.x, position.y);

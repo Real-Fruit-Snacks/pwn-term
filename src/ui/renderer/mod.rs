@@ -3,6 +3,7 @@
 mod hud;
 mod modal;
 mod pane;
+mod preedit;
 mod search;
 mod tabs;
 mod text;
@@ -18,6 +19,8 @@ use crate::theme::Palette;
 use crate::ui::canvas::Canvas;
 use crate::ui::font::{CellMetrics, FontAtlas};
 use crate::ui::palette::CommandPalette;
+
+pub use preedit::render_preedit;
 
 use hud::render_status_hud;
 use modal::render_palette_modal;
@@ -57,6 +60,15 @@ pub struct FrameHitMap {
     pub panes: Vec<PaneRenderInfo>,
     pub palette_visible_rows: usize,
     pub search_matches: usize,
+    /// The input that takes typed text: the palette, the search bar or the focused pane.
+    pub text_cursor: Option<TextCursor>,
+}
+
+/// Where typed text appears.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TextCursor {
+    pub rect: Rect,
+    pub font_px: f32,
 }
 
 #[derive(Debug, Clone)]
@@ -66,6 +78,7 @@ pub struct PaneRenderInfo {
     pub grid_rect: Rect,
     /// Per visible viewport row semantic highlight spans (for Ctrl+Click copy).
     pub row_highlights: Vec<Vec<HighlightSpan>>,
+    pub text_cursor: TextCursor,
 }
 
 #[derive(Debug, Clone)]
@@ -200,6 +213,7 @@ pub fn render_frame(
                 if is_active_pane {
                     active_search_matches = pane_matches;
                     focused_pane_grid = Some(info.grid_rect);
+                    hit.text_cursor = Some(info.text_cursor);
                 }
                 hit.panes.push(info);
             }
@@ -226,7 +240,7 @@ pub fn render_frame(
     // (snapped to the top row edge below any pane header so it never floats over a sibling pane).
     if search.open {
         let anchor = focused_pane_grid.unwrap_or(ws_rect);
-        render_search_bar(
+        let text_cursor = render_search_bar(
             &mut canvas,
             fonts,
             palette,
@@ -236,11 +250,12 @@ pub fn render_frame(
             active_search_matches,
             scale,
         );
+        hit.text_cursor = text_cursor.or(hit.text_cursor);
     }
 
     // 5. Quick-Insert Command Palette Modal (Ctrl+K / Ctrl+Shift+P)
     if palette_modal.open {
-        hit.palette_visible_rows = render_palette_modal(
+        let (visible_rows, text_cursor) = render_palette_modal(
             &mut canvas,
             fonts,
             palette,
@@ -249,6 +264,8 @@ pub fn render_frame(
             palette_modal,
             scale,
         );
+        hit.palette_visible_rows = visible_rows;
+        hit.text_cursor = Some(text_cursor);
     }
 
     // 6. Toast Notification (always painted above backdrop so feedback stays legible)
