@@ -9,6 +9,7 @@ All notable changes to `pwn-term` are documented in this file.
 - The status bar shows the palette shortcut that works with either Ctrl+K setting.
 - The project page adds an interactive layout preview, a visible shortcut guide
   and separate downloads for each platform.
+- The Windows build no longer needs the Visual C++ Redistributable.
 
 ## 0.1.0 (2026-12-18)
 
