@@ -504,9 +504,10 @@ impl Perform for TextScreen {
                 .map(|v| if v == 0 { default } else { v as usize })
                 .unwrap_or(default)
         };
-        // With a `?` the letter means the same only when it erases. `CSI ? 1;1;0 S` asks for a size.
+        // With a `?` the window knows only `h` and `l`, which switch modes. `CSI ? 1;1;0 S` asks for a
+        // size, and `CSI ? K` leaves the text on screen.
         let private = intermediates.first() == Some(&b'?');
-        if private && !matches!(action, 'J' | 'K' | 'h' | 'l') {
+        if private && !matches!(action, 'h' | 'l') {
             return;
         }
 
@@ -1242,11 +1243,22 @@ mod tests {
             "\x1b[?1;1;0S",
             "\x1b[?1A",
             "\x1b[?2@",
+            "\x1b[?1T",
+            "\x1b[?s",
+            "\x1b[?2J",
+            "\x1b[?K",
             "\x1b[?1;2r",
             "\x1b#8",
         ] {
             let output = format!("first\r\n$ {other}ls");
             assert_eq!(replay(20, 4, &output), ["first", "$ ls"], "{other:?}");
+            // Nor do they erase or push along the text after the cursor.
+            let output = format!("first\r\n$ cat notes\r$ {other}ls");
+            assert_eq!(
+                replay(20, 4, &output),
+                ["first", "$ lst notes"],
+                "{other:?}"
+            );
         }
     }
 
