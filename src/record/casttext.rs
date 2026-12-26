@@ -504,7 +504,11 @@ impl Perform for TextScreen {
                 .map(|v| if v == 0 { default } else { v as usize })
                 .unwrap_or(default)
         };
+        // With a `?` the letter means the same only when it erases. `CSI ? 1;1;0 S` asks for a size.
         let private = intermediates.first() == Some(&b'?');
+        if private && !matches!(action, 'J' | 'K' | 'h' | 'l') {
+            return;
+        }
 
         match action {
             'A' => self.cursor_y = self.cursor_y.saturating_sub(p(0, 1).min(self.rows)),
@@ -644,7 +648,7 @@ impl Perform for TextScreen {
             }
             'S' => self.scroll_up(self.margin_top, self.margin_bottom, p(0, 1)),
             'T' => self.scroll_down(self.margin_top, self.margin_bottom, p(0, 1)),
-            'r' if !private => {
+            'r' => {
                 let top = p(0, 1).saturating_sub(1).min(self.rows - 1);
                 let bottom = p(1, self.rows).saturating_sub(1).min(self.rows - 1);
                 if top < bottom {
@@ -654,8 +658,8 @@ impl Perform for TextScreen {
                     self.cursor_y = 0;
                 }
             }
-            's' if !private => self.saved_cursor = (self.cursor_x, self.cursor_y),
-            'u' if !private => {
+            's' => self.saved_cursor = (self.cursor_x, self.cursor_y),
+            'u' => {
                 self.cursor_x = self.saved_cursor.0.min(self.cols - 1);
                 self.cursor_y = self.saved_cursor.1.min(self.rows - 1);
             }
@@ -1235,6 +1239,10 @@ mod tests {
             "\x1b[>2T",
             "\x1b[3 @",
             "\x1b[1;1;2;2$r",
+            "\x1b[?1;1;0S",
+            "\x1b[?1A",
+            "\x1b[?2@",
+            "\x1b[?1;2r",
             "\x1b#8",
         ] {
             let output = format!("first\r\n$ {other}ls");
