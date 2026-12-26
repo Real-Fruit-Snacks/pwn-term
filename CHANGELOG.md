@@ -2,7 +2,7 @@
 
 All notable changes to `pwn-term` are documented in this file.
 
-## Unreleased
+## 0.2.1 (2026-12-26)
 
 - Pasted text can no longer press keys. Control characters other than tab and
   return are dropped, so a hidden Ctrl+C can't end the paste and run what follows.
