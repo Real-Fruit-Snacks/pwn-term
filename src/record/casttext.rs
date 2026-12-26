@@ -492,6 +492,10 @@ impl Perform for TextScreen {
     }
 
     fn csi_dispatch(&mut self, params: &Params, intermediates: &[u8], _ignore: bool, action: char) {
+        // Only the last letter is shared with the sequences below: `CSI > 1 u` sets a keyboard mode.
+        if !matches!(intermediates, [] | [b'?']) {
+            return;
+        }
         let p = |idx: usize, default: usize| -> usize {
             params
                 .iter()
@@ -677,7 +681,10 @@ impl Perform for TextScreen {
         }
     }
 
-    fn esc_dispatch(&mut self, _intermediates: &[u8], _ignore: bool, byte: u8) {
+    fn esc_dispatch(&mut self, intermediates: &[u8], _ignore: bool, byte: u8) {
+        if !intermediates.is_empty() {
+            return;
+        }
         match byte {
             b'7' => self.saved_cursor = (self.cursor_x, self.cursor_y),
             b'8' => {
@@ -1153,5 +1160,170 @@ mod tests {
         assert!(start.elapsed() < Duration::from_secs(2));
         assert!(rendered.contains("hello"));
         assert!(rendered.contains("world"));
+    }
+
+    /// The lines a transcript gets from `output` on a screen of this size.
+    fn replay(cols: usize, rows: usize, output: &str) -> Vec<String> {
+        let mut screen = TextScreen::new(cols, rows);
+        Parser::new().advance(&mut screen, output.as_bytes());
+        let (taken, _) = screen.finish(0.0);
+        taken.into_iter().map(|line| line.text).collect()
+    }
+
+    /// The last column holds what the line reads after a shell or a tool has edited it.
+    #[test]
+    fn edited_lines_read_as_they_did_on_screen() {
+        for (what, output, line) in [
+            ("typo", "nmpa\x08\x08\x1b[Kap -sV", "nmap -sV"),
+            ("progress", " 10%\r 55%\r100%", "100%"),
+            ("erased", "scanning...\r\x1b[2Kdone", "done"),
+            ("erased start", "abcdef\x1b[3D\x1b[1Kx", "   xef"),
+            ("delete", "echo helllo\x1b[3D\x1b[P", "echo hello"),
+            ("insert", "echo hllo\x1b[3D\x1b[@e", "echo hello"),
+            ("blanked", "secret\x1b[6D\x1b[3X", "   ret"),
+            ("column", "abc\x1b[2GX\x1b[10`Y", "aXc      Y"),
+            ("moves", "abc\x1b[2D-\x1b[C+", "a-c+"),
+            ("tab", "a\tb", "a       b"),
+            ("saved", "ab\x1b7cd\x1b8X\x1b[sY\x1b[uZ", "abXZ"),
+        ] {
+            assert_eq!(replay(40, 4, output), [line], "{what}");
+        }
+    }
+
+    #[test]
+    fn lines_follow_the_cursor_between_rows() {
+        for (what, output, lines) in [
+            ("up", "one\r\ntwo\x1b[A!", vec!["one!", "two"]),
+            ("down", "one\x1b[Btwo", vec!["one", "   two"]),
+            ("next", "one\x1b[Etwo\x1b[F1", vec!["1ne", "two"]),
+            ("place", "\x1b[2;3Hb\x1b[1da\x1b[Hc", vec!["c  a", "  b"]),
+            ("index", "one\x1bDtwo\x1bM!", vec!["one   !", "   two"]),
+            ("erase below", "a\r\nb\r\nc\x1b[2;1H\x1b[J", vec!["a"]),
+            (
+                "erase above",
+                "a\r\nb\r\nc\x1b[2H\x1b[1J",
+                vec!["", "", "c"],
+            ),
+            ("new line", "a\r\nb\x1b[H\x1b[Lx", vec!["x", "a", "b"]),
+            ("cut line", "a\r\nb\r\nc\x1b[2H\x1b[M", vec!["a", "c"]),
+        ] {
+            assert_eq!(replay(20, 4, output), lines, "{what}");
+        }
+    }
+
+    #[test]
+    fn clearing_the_screen_keeps_what_was_on_it() {
+        for clear in ["\x1b[2J\x1b[H", "\x1b[H\x1b[3J", "\x1bc"] {
+            let output = format!("creds: admin\r\nmore{clear}next");
+            assert_eq!(replay(20, 4, &output), ["creds: admin", "more", "next"]);
+        }
+        let status_line = "\x1b[1;3ra\r\nb\r\nc\r\nd\x1b[4Hstatus";
+        assert_eq!(replay(20, 4, status_line), ["a", "b", "c", "d", "status"]);
+    }
+
+    /// `CSI u` puts the cursor back where it was saved. With one of `< = > ?` in front it switches
+    /// the keyboard mode, which fish, Neovim and others do at every prompt.
+    #[test]
+    fn keyboard_mode_switches_do_not_move_the_cursor() {
+        for switch in ["\x1b[>1u", "\x1b[<u", "\x1b[<1u", "\x1b[=5u", "\x1b[?u"] {
+            let output = format!("first\r\n$ {switch}ls");
+            assert_eq!(replay(20, 4, &output), ["first", "$ ls"], "{switch:?}");
+        }
+        // The same goes for the other sequences that only share their last letter with one we know.
+        for other in [
+            "\x1b[>0;1s",
+            "\x1b[>2T",
+            "\x1b[3 @",
+            "\x1b[1;1;2;2$r",
+            "\x1b#8",
+        ] {
+            let output = format!("first\r\n$ {other}ls");
+            assert_eq!(replay(20, 4, &output), ["first", "$ ls"], "{other:?}");
+        }
+    }
+
+    /// The text comes from the machine on the other end, and a panic would close every tab.
+    #[test]
+    fn no_output_can_crash_the_transcript() {
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % n as u64) as usize
+        };
+        const FINAL: &[u8] = b"ABCDEFGHJKLMPSTX@`adefhlrsu";
+        const TEXT: [&str; 6] = ["a", "word ", "\u{6f22}", "e\u{301}", "\t", "long text "];
+        const ESC: [&str; 6] = ["7", "8", "D", "M", "c", "#8"];
+        const MODE: [&str; 4] = ["?1049h", "?1049l", "?47h", "?47l"];
+        for _ in 0..400 {
+            let mut screen = TextScreen::new(1 + next(12), 1 + next(6));
+            let mut parser: Parser = Parser::new();
+            for _ in 0..200 {
+                let piece = match next(8) {
+                    0 | 1 => TEXT[next(6)].to_string(),
+                    2 => ["\r", "\n", "\x08", "\r\n"][next(4)].to_string(),
+                    3 => format!("\x1b{}", ESC[next(6)]),
+                    4 => format!("\x1b[{}", MODE[next(4)]),
+                    5 => {
+                        screen.resize(1 + next(12), 1 + next(6));
+                        continue;
+                    }
+                    _ => {
+                        let n = [0, 1, 2, 5, 7, 65535][next(6)];
+                        let m = [0, 1, 3, 6, 12, 65535][next(6)];
+                        format!("\x1b[{n};{m}{}", FINAL[next(FINAL.len())] as char)
+                    }
+                };
+                parser.advance(&mut screen, piece.as_bytes());
+                assert_eq!(screen.grid.len(), screen.rows);
+                assert!(screen.grid.iter().all(|row| row.len() == screen.cols));
+            }
+            screen.finish(1.0);
+        }
+    }
+
+    fn render(cast: &str) -> Result<String, CastTextError> {
+        let tmp = TempDir::new().unwrap();
+        let path = tmp.path().join("a.cast");
+        fs::write(&path, cast).unwrap();
+        render_text_copy(&path, "forest", "box-1", "dc01")
+    }
+
+    #[test]
+    fn a_damaged_recording_keeps_its_good_lines() {
+        let text = render(concat!(
+            "{\"version\":3,\"term\":{\"cols\":40,\"rows\":10}}\n",
+            "[1, \"o\", \"one\\r\\n\"]\n",
+            "\n# comment\nnot json\n{}\n[1, \"o\"]\n[\"1\", \"o\", \"x\"]\n[1, 2, \"x\"]\n",
+            "[1, \"o\", 5]\n[-1, \"o\", \"x\"]\n[1, \"i\", \"typed\"]\n[0, \"r\", \"0x9999\"]\n",
+            "[3661.5, \"o\", \"two\\r\\n\"]\n",
+            "[1, \"o\", \"cut off",
+        ))
+        .unwrap();
+        let (header, lines) = text.split_once("\n\n").unwrap();
+        assert!(header.contains("started  unknown\n"), "{header}");
+        assert_eq!(lines, "00:00:01  one\n01:01:03  two\n");
+    }
+
+    #[test]
+    fn a_file_that_is_no_recording_is_refused() {
+        for (header, reason) in [
+            ("", "not JSON"),
+            ("hello", "not JSON"),
+            ("{\"version\":2,\"width\":80,\"height\":24}", "version 3"),
+            ("{\"version\":3}", "no term"),
+            ("{\"version\":3,\"term\":{\"cols\":0,\"rows\":5}}", "cols"),
+            (
+                "{\"version\":3,\"term\":{\"cols\":5,\"rows\":1001}}",
+                "rows",
+            ),
+        ] {
+            let err = render(&format!("{header}\n")).unwrap_err().to_string();
+            assert!(err.contains(reason), "{header}: {err}");
+        }
+        let long = format!("{}\n", "a".repeat(MAX_LINE_BYTES + 1));
+        let err = render(&long).unwrap_err();
+        assert!(matches!(err, CastTextError::LimitExceeded { .. }), "{err}");
     }
 }
