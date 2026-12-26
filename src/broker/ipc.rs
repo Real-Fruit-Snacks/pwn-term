@@ -212,8 +212,21 @@ mod tests {
     fn broker(reply: &'static str) -> (IpcEndpoint, std::thread::JoinHandle<String>) {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap().to_string();
+        listener.set_nonblocking(true).unwrap();
         let served = std::thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
+            let asked = std::time::Instant::now();
+            let mut stream = loop {
+                match listener.accept() {
+                    Ok((stream, _)) => break stream,
+                    Err(e) => {
+                        assert_eq!(e.kind(), std::io::ErrorKind::WouldBlock, "{e}");
+                        assert!(asked.elapsed().as_secs() < 10, "nobody asked");
+                    }
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            };
+            // On Windows it doesn't block either, like the listener it comes from.
+            stream.set_nonblocking(false).unwrap();
             let mut line = String::new();
             BufReader::new(&stream).read_line(&mut line).unwrap();
             stream.write_all(reply.as_bytes()).unwrap();
