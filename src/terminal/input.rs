@@ -134,6 +134,7 @@ pub fn encode_key(event: &KeyPress, mods: ModifiersState, mode: TermMode) -> Opt
 /// `\u{009b}200~`) bracketed-paste markers to a fixed point, then drops every control character
 /// but tab and line end. So pasted text can't inject escapes or end a bracketed paste early:
 /// the terminal driver acts on Ctrl+C inside one too, and the shell would run what follows.
+/// The rarer marks for a new line or page leave a space, so that no two words become one.
 pub fn encode_paste(text: &str, mode: TermMode) -> Vec<u8> {
     let mut cleaned = text.replace("\r\n", "\r").replace('\n', "\r");
     loop {
@@ -150,6 +151,13 @@ pub fn encode_paste(text: &str, mode: TermMode) -> Vec<u8> {
     }
     let safe: String = cleaned
         .chars()
+        .map(|c| {
+            if matches!(c, '\u{b}' | '\u{c}' | '\u{85}') {
+                ' '
+            } else {
+                c
+            }
+        })
         .filter(|&c| !c.is_control() || matches!(c, '\t' | '\r'))
         .collect();
 
@@ -298,7 +306,8 @@ mod tests {
 
     #[test]
     fn pasted_control_characters_never_reach_the_shell() {
-        let evil = "ls\x03rm -rf x\n\x04\x15\x1a\x1c\x7f\x08\0\u{85}\u{9d}end";
+        let evil =
+            "ls\x03rm -rf x\n\x04\x15\x1a\x1c\x7f\x08\0\u{9d}end one\u{b}two\u{c}three\u{85}four";
         for mode in [TermMode::NONE, TermMode::BRACKETED_PASTE] {
             let bytes = encode_paste(evil, mode);
             let text = String::from_utf8(bytes).unwrap();
@@ -306,7 +315,7 @@ mod tests {
                 .strip_prefix("\x1b[200~")
                 .and_then(|t| t.strip_suffix("\x1b[201~"))
                 .unwrap_or(&text);
-            assert_eq!(body, "lsrm -rf x\rend", "{mode:?}");
+            assert_eq!(body, "lsrm -rf x\rend one two three four", "{mode:?}");
         }
     }
 
