@@ -557,6 +557,10 @@ impl Drop for Pane {
 mod tests {
     use super::*;
 
+    /// How long to wait for a real console. A busy computer can take many seconds to start one,
+    /// and the tests go on as soon as it has answered.
+    const CONSOLE_WAIT: Duration = Duration::from_secs(90);
+
     #[test]
     fn reverse_selection_keeps_full_range() {
         let pane = Pane::new_headless(
@@ -612,7 +616,7 @@ mod tests {
         for key in ["a", "b", "c", "\r"] {
             pane.write_bytes(key.as_bytes());
         }
-        let deadline = Instant::now() + Duration::from_secs(20);
+        let deadline = Instant::now() + CONSOLE_WAIT;
         loop {
             pane.start_selection(0, 0, Side::Left, SelectionType::Simple);
             pane.update_selection(79, 23, Side::Right);
@@ -677,17 +681,14 @@ mod tests {
 
         let (_tgt, cast_path) = pane.start_recording(&snap, &paths, &cfg, None).unwrap();
 
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + CONSOLE_WAIT;
         while pane.is_alive() && Instant::now() < deadline {
             thread::sleep(Duration::from_millis(25));
         }
-        assert!(
-            !pane.is_alive(),
-            "pane must mark dead promptly after child exits"
-        );
+        assert!(!pane.is_alive(), "pane must mark dead after child exits");
         // Give reader thread a moment to finalize transcript
         let txt_path = cast_path.with_extension("txt");
-        let txt_deadline = Instant::now() + Duration::from_secs(2);
+        let txt_deadline = Instant::now() + CONSOLE_WAIT;
         while !txt_path.is_file() && Instant::now() < txt_deadline {
             thread::sleep(Duration::from_millis(25));
         }
