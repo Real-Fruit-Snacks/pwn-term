@@ -2,11 +2,15 @@
 
 ## Reporting a Vulnerability
 
-If you find a security issue in `pwn-term` (such as shell quoting breakout, path confinement bypass, credential leakage, or terminal escape handling), please open a private security advisory at:
+This policy covers security issues in `pwn-term`, such as shell quoting breakout, path confinement bypass, credential leakage, or terminal escape handling.
 
-- https://github.com/Real-Fruit-Snacks/pwn-term/security/advisories/new
+Keep sensitive details private. Leave identifying information, logs and attachments out of public issues and pull requests.
 
-Please include reproduction steps, the affected version (`pwn-term --version`), and your operating system.
+Open the affected repository’s **Security** tab and choose [**Report a vulnerability**](https://github.com/Real-Fruit-Snacks/pwn-term/security/advisories/new) if it’s available. Otherwise, [request a private contact](https://github.com/Real-Fruit-Snacks/.github/issues/new?template=contact.yml). That request is public, so leave out the details.
+
+Once you have a private channel, include reproduction steps, the affected version (`pwn-term --version`), and your operating system.
+
+Expect an acknowledgement within seven days. Once the issue is confirmed, the maintainer will explain the planned fix or mitigation.
 
 ## Security Defaults
 
