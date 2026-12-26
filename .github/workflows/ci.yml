@@ -36,6 +36,10 @@ jobs:
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
+      - name: Test the website check
+        if: runner.os == 'Linux'
+        run: bash .github/scripts/test-check-website.sh
+
       - name: Format check
         run: cargo fmt --check
 
