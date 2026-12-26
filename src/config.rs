@@ -309,4 +309,99 @@ mod tests {
         assert!(parsed.highlight.enabled);
         assert_eq!(parsed.backend.wsl_distro, "kali-linux");
     }
+
+    fn load(text: impl AsRef<[u8]>) -> Result<Config, ConfigError> {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let path = tmp.path().join("config.toml");
+        fs::write(&path, text).unwrap();
+        let (config, from) = Config::load(Some(&path))?;
+        assert_eq!(from, path);
+        Ok(config)
+    }
+
+    #[test]
+    fn a_missing_file_gives_the_defaults_and_is_not_created() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let path = tmp.path().join("nowhere").join("config.toml");
+        let (config, from) = Config::load(Some(&path)).unwrap();
+        assert_eq!(from, path);
+        assert_eq!(config.broker.poll_ms, 1500);
+        assert!(!path.exists());
+    }
+
+    /// People write only the settings they want to change.
+    #[test]
+    fn a_short_file_keeps_the_other_defaults() {
+        let config = load(
+            r##"
+            theme = "alabaster-day"
+            some_setting_of_a_later_version = 1
+
+            [window]
+            osc52_clipboard = "focused-only"
+
+            [backend]
+            ssh_args = ["-p", "2222"]
+
+            [[highlight.custom_rules]]
+            name = "ticket"
+            pattern = "T-[0-9]+"
+            fg = "#ff8800"
+            "##,
+        )
+        .unwrap();
+        assert_eq!(config.theme, ThemeKind::AlabasterDay);
+        assert_eq!(config.window.osc52_clipboard, Osc52Policy::FocusedOnly);
+        assert_eq!(config.window.scrollback_lines, 10_000);
+        assert_eq!(config.backend.ssh_args, ["-p", "2222"]);
+        assert_eq!(config.backend.default_mode, "auto");
+        assert!(config.highlight.enabled);
+        let rule = &config.highlight.custom_rules[0];
+        assert_eq!((rule.name.as_str(), rule.bold), ("ticket", false));
+        assert!(rule.case_insensitive);
+
+        let empty = load("").unwrap();
+        assert_eq!(empty.window.osc52_clipboard, Osc52Policy::Disabled);
+    }
+
+    /// Notepad can put a byte order mark in front.
+    #[test]
+    fn a_file_saved_with_a_byte_order_mark_loads() {
+        let config = load("\u{feff}[font]\r\nsize = 18.0\r\n").unwrap();
+        assert_eq!(config.font.size, 18.0);
+    }
+
+    /// Falling back to the defaults would hide that the settings in the file are not in use.
+    #[test]
+    fn a_broken_file_is_an_error_that_names_it() {
+        for text in [
+            "[window",
+            "[window]\nwidth = \"wide\"",
+            "[window]\nosc52_clipboard = \"always\"",
+            "[broker]\ndefault_lport = 70000",
+        ] {
+            let err = load(text).unwrap_err();
+            assert!(matches!(err, ConfigError::Parse { .. }), "{text}: {err}");
+            assert!(err.to_string().contains("config.toml"), "{err}");
+        }
+        let err = load(b"theme = \"\xff\"").unwrap_err();
+        assert!(matches!(err, ConfigError::Read { .. }), "{err}");
+    }
+
+    #[test]
+    fn a_saved_starter_file_loads_with_the_same_settings() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let path = tmp.path().join("new").join("folder").join("config.toml");
+        let mut config = Config::default();
+        config.font.size = 13.0;
+        config.backend.ssh_host = Some("kali@10.0.0.5".into());
+        config.broker.home_path = Some(PathBuf::from(r#"C:\it's "here""#));
+        config.save_starter(&path).unwrap();
+        let (loaded, _) = Config::load(Some(&path)).unwrap();
+        assert_eq!(
+            toml::to_string(&loaded).unwrap(),
+            toml::to_string(&config).unwrap()
+        );
+        assert!(config.save_starter(tmp.path()).is_err());
+    }
 }

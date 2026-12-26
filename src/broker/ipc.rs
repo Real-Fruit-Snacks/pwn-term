@@ -207,4 +207,69 @@ mod tests {
         );
         assert!(read_bounded_response(huge.as_bytes()).is_none());
     }
+
+    /// Answers one connection with `reply` and returns the request it got.
+    fn broker(reply: &'static str) -> (IpcEndpoint, std::thread::JoinHandle<String>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let served = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut line = String::new();
+            BufReader::new(&stream).read_line(&mut line).unwrap();
+            stream.write_all(reply.as_bytes()).unwrap();
+            line
+        });
+        (IpcEndpoint::parse(&addr).unwrap(), served)
+    }
+
+    #[test]
+    fn a_broker_on_this_computer_answers_a_ping() {
+        const PONG: &str = "{\"event\":\"pong\",\"version\":1,\"broker_version\":\"2.0\"}\n";
+        // A busy computer can take longer to answer than the client waits, so it gets a few tries.
+        let answered = (0..20).any(|_| {
+            let (endpoint, served) = broker(PONG);
+            let pong = endpoint.ping();
+            let request = served.join().unwrap();
+            assert!(request.contains("\"op\":\"ping\""), "{request}");
+            pong
+        });
+        assert!(answered);
+
+        for reply in ["", "not json\n", PONG.trim_end()] {
+            let (endpoint, served) = broker(reply);
+            assert!(!endpoint.ping(), "{reply:?}");
+            served.join().unwrap();
+        }
+    }
+
+    /// Requests name boxes, targets and recording paths, so they stay on this computer.
+    #[test]
+    fn only_addresses_on_this_computer_are_accepted() {
+        for addr in [
+            "127.0.0.1:47391",
+            "tcp://127.0.0.1:47391",
+            " LOCALHOST:47391 ",
+            "[::1]:47391",
+        ] {
+            assert!(
+                matches!(IpcEndpoint::parse(addr), Some(IpcEndpoint::Tcp(_))),
+                "{addr}"
+            );
+        }
+        for addr in [
+            "",
+            "  ",
+            "10.10.10.5:47391",
+            "0.0.0.0:47391",
+            "tcp://broker.lab:47391",
+            "127.0.0.1.evil.example:47391",
+            "localhost@10.10.10.5:47391",
+            "127.0.0.1:99999",
+            "tcp://127.0.0.1",
+        ] {
+            assert!(IpcEndpoint::parse(addr).is_none(), "{addr:?}");
+        }
+        let direct = IpcEndpoint::Tcp("10.10.10.5:47391".into());
+        assert!(!direct.ping());
+    }
 }
