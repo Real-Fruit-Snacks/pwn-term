@@ -1,6 +1,6 @@
 [package]
 name = "pwn-term"
-version = "0.1.0"
+version = "0.2.0"
 authors = ["Real-Fruit-Snacks"]
 description = "Native terminal with split panes for Windows and Linux"
 license = "MIT"

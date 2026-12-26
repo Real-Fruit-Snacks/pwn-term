@@ -2,7 +2,7 @@
 
 All notable changes to `pwn-term` are documented in this file.
 
-## Unreleased
+## 0.2.0 (2026-12-25)
 
 - The native title bar uses the new folded prompt icon. Tab controls share a
   common baseline and compact labels leave more room for the active tab.
