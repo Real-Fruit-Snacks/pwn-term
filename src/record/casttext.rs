@@ -1260,6 +1260,9 @@ mod tests {
                 "{other:?}"
             );
         }
+        // A saved place shows only when the cursor goes back to it.
+        let output = "ab\x1b[s cd\x1b[?s ef\x1b[uX";
+        assert_eq!(replay(20, 4, output), ["abXcd ef"]);
     }
 
     /// The text comes from the machine on the other end, and a panic would close every tab.
