@@ -2,6 +2,13 @@
 
 All notable changes to `pwn-term` are documented in this file.
 
+## Unreleased
+
+- Pasted text can no longer press keys. Control characters other than tab and
+  return are dropped, so a hidden Ctrl+C can't end the paste and run what follows.
+- Transcripts of fish and Neovim sessions no longer lose lines at the prompt.
+- The Windows program is 7% smaller.
+
 ## 0.2.0 (2026-12-25)
 
 - The native title bar uses the new folded prompt icon. Tab controls share a
