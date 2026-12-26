@@ -20,10 +20,11 @@ try() {
 }
 
 try passes v0.2.0 "Version 0.2.0. It needs glibc 2.35 and listens on 127.0.0.1, port 80."
-for old in 0.1.9 v0.1.9 0.2.1 0.2.0-rc.1 0.2.0-beta 0.2.0-rc 0.2.0-test 0.1.9-windows-x86_64.zip 0.2.0-beta-source.zip; do
+for old in 0.1.9 v0.1.9 0.2.1 0.2.0-rc.1 0.2.0-beta 0.2.0-rc 0.2.0-test 0.2.0-1 0.1.9-windows-x86_64.zip 0.2.0-beta-source.zip \
+  0.1.9-linux-x86_64.tar.gz 0.2.0-windows-rc.1 0.2.0-windows-rc.1-windows-x86_64.zip; do
   try fails v0.2.0 "Version $old."
 done
-for version in v0.2.0-rc.1 v0.2.0-beta v0.2.0-rc.1-test; do
+for version in v0.2.0-rc.1 v0.2.0-beta v0.2.0-rc.1-test v0.2.0-1 v0.2.0-rc.1-source.2; do
   try passes "$version" "Version ${version#v}, the first look at 0.2.0."
   try fails "$version" "Version 0.2.0-alpha."
 done
